@@ -14,6 +14,21 @@ ignore = [
     "RUSTSEC-2026-0370",  # zvariant
     "RUSTSEC-2026-0371",  # zbus_names
     "RUSTSEC-2026-0372",  # zvariant_derive
+
+    # heapless 0.8 unsound notices, fixed in 0.9.4. Reached only through
+    # flacenc 0.5.1 (latest, and upstream master still pins 0.8). flacenc uses
+    # only `heapless::Vec` of i32/f64/u8. None of the flagged APIs is called.
+    # The one Vec item (0577, `IntoIter::drop`) needs an element whose Drop
+    # panics. Remove once flacenc moves to heapless >= 0.9.4.
+    "RUSTSEC-2026-0574",  # SortedLinkedList FindMutView::pop
+    "RUSTSEC-2026-0575",  # spsc peek ordering
+    "RUSTSEC-2026-0576",  # IndexMap::truncate
+    "RUSTSEC-2026-0577",  # panicking Drop
+    "RUSTSEC-2026-0578",  # SortedLinkedList zeroize
+    "RUSTSEC-2026-0579",  # Deque::try_from
+    "RUSTSEC-2026-0580",  # pool treiber stack
+    "RUSTSEC-2026-0581",  # Deque::make_contiguous
+    "RUSTSEC-2026-0582",  # IndexMap::insert at u16::MAX
 ]
 
 # Unmaintained and unsound notices fail the job like vulnerabilities. One that
