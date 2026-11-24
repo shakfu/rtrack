@@ -209,7 +209,7 @@ impl VisualizationState {
 
         let min_freq_bin = 1;
         let max_freq_bin = half;
-        for bar in 0..SPECTRUM_BARS {
+        for (bar, level) in self.spectrum.iter_mut().enumerate() {
             let t0 = bar as f32 / SPECTRUM_BARS as f32;
             let t1 = (bar + 1) as f32 / SPECTRUM_BARS as f32;
             let lo = (min_freq_bin as f32 * (max_freq_bin as f32 / min_freq_bin as f32).powf(t0))
@@ -220,8 +220,7 @@ impl VisualizationState {
                 .min(half);
             let sum: f32 = magnitudes[lo..hi].iter().sum();
             let avg = sum / (hi - lo) as f32;
-            self.spectrum[bar] =
-                self.spectrum[bar] * SPECTRUM_SMOOTHING + avg * (1.0 - SPECTRUM_SMOOTHING);
+            *level = *level * SPECTRUM_SMOOTHING + avg * (1.0 - SPECTRUM_SMOOTHING);
         }
     }
 

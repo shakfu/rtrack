@@ -2933,8 +2933,8 @@ mod tests {
             .headless()
             .build();
         // Eight slices of one sample, as `slice_sample` produces.
-        for slot in 0..8 {
-            core.instruments[slot].kind = InstrumentKind::sample(slot);
+        for (slot, inst) in core.instruments.iter_mut().take(8).enumerate() {
+            inst.kind = InstrumentKind::sample(slot);
         }
         core
     }

@@ -137,7 +137,7 @@ impl VisualizationState {
         let min_freq = 60.0_f32;
         let max_freq = 16000.0_f32.min(sample_rate / 2.0);
 
-        for bar in 0..SPECTRUM_BARS {
+        for (bar, level) in self.spectrum.iter_mut().enumerate() {
             // Log-spaced center frequency for this bar
             let f_center =
                 min_freq * (max_freq / min_freq).powf((bar as f32 + 0.5) / SPECTRUM_BARS as f32);
@@ -165,8 +165,7 @@ impl VisualizationState {
             let normalized = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
 
             // Exponential smoothing
-            self.spectrum[bar] =
-                self.spectrum[bar] * SPECTRUM_SMOOTHING + normalized * (1.0 - SPECTRUM_SMOOTHING);
+            *level = *level * SPECTRUM_SMOOTHING + normalized * (1.0 - SPECTRUM_SMOOTHING);
         }
     }
 }

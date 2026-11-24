@@ -1154,14 +1154,12 @@ impl RtrackApp {
     }
 
     fn find_empty_instrument_slot(&self) -> Option<usize> {
-        let max = self.core.instruments.len().min(MAX_INSTRUMENTS);
-        for i in 0..max {
-            let inst = &self.core.instruments[i];
-            if inst.is_default(i) {
-                return Some(i);
-            }
-        }
-        None
+        self.core
+            .instruments
+            .iter()
+            .take(MAX_INSTRUMENTS)
+            .enumerate()
+            .position(|(i, inst)| inst.is_default(i))
     }
 
     pub(crate) fn do_equal_slice(
