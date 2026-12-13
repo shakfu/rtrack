@@ -20,6 +20,8 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 
 - **The status bar names the field under the cursor and decodes its value:** `VSL0F` reads "volume down 15 per tick, 75 per row" at the song's speed, an instrument shows its name, a note its MIDI number. A long status message is truncated before the hint instead of hiding it. `field_hints = false` in `config.toml` turns it off. `editor::field_hint` gains the song speed and the instrument table.
 
+- **`rtrack --version` (`-V`)** prints the version.
+
 - **TUI: `u` undoes in Normal mode.** In Insert mode it stays a note key.
 
 - **`RETxy` retriggers the note** every `y` ticks for the rest of its row, `x * 8` velocity steps quieter each time, for rolls and stutters. The drop lasts until the next note. A table row can carry it; a retrigger restarts the instrument's mod slots, as a note does, but not its table. Format version 4.

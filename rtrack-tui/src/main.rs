@@ -15,7 +15,7 @@ use rtrack_tui::app::App;
 use rtrack_tui::tui;
 
 #[derive(Parser)]
-#[command(name = "rtrack", about = "A TUI music tracker")]
+#[command(name = "rtrack", version, about = "A TUI music tracker")]
 struct Cli {
     /// Song file to open (.rtrk or .mid)
     file: Option<PathBuf>,
@@ -378,4 +378,21 @@ fn run_app(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_flag_prints_the_crate_version() {
+        let Err(err) = Cli::try_parse_from(["rtrack", "--version"]) else {
+            panic!("--version should stop parsing");
+        };
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            err.to_string().trim(),
+            format!("rtrack {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
 }
