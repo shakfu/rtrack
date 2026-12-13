@@ -4,6 +4,8 @@ All notable changes to rtrack will be documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0]
+
 Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0.3.0's design stays: phrases over column aliases, scale degrees over snapping, and `CUT`/`RES`/`DRV` over `InstrumentFx`. Only what 0.3.0 lacked was taken.
 
 ### Added
