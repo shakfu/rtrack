@@ -77,6 +77,7 @@ Use `+`/`-` to shift octave. Tab/Shift+Tab to cycle tracks, arrow keys to naviga
 | Ctrl+B | Toggle block selection |
 | Ctrl+I | Interpolate block (volume/effect ramp) |
 | Ctrl+F | Toggle follow mode (cursor follows playback) |
+| Ctrl+T, `:loop` | Toggle pattern loop: repeat the playing pattern; `JMP` restarts it and `BRK` stays in it |
 | Ctrl+S | Save |
 | Ctrl+O | Open song (file browser) |
 | Ctrl+Z / Ctrl+Y | Undo / redo |

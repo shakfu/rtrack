@@ -1885,6 +1885,10 @@ impl App {
                 self.mode = Mode::Normal;
                 self.core.toggle_link();
             }
+            "loop" => {
+                self.mode = Mode::Normal;
+                self.toggle_loop_pattern();
+            }
             "fx" | "effects" => {
                 self.open_track_config();
             }
@@ -2227,6 +2231,10 @@ impl App {
                 }
                 KeyCode::Char('f') => {
                     self.toggle_follow();
+                    return true;
+                }
+                KeyCode::Char('t') => {
+                    self.toggle_loop_pattern();
                     return true;
                 }
                 KeyCode::Char('i') => {
@@ -2724,10 +2732,7 @@ impl App {
                 // Shift left and add new digit (2 hex digits max)
                 cell.instrument = Some((current << 4) | digit);
             }
-            SubColumn::Volume => {
-                let current = cell.volume.unwrap_or(0);
-                cell.volume = Some((current << 4) | digit);
-            }
+            SubColumn::Volume => cell.enter_volume_digit(digit),
             SubColumn::Effect => cell.enter_effect_digit(0, digit),
             SubColumn::Effect2 => cell.enter_effect_digit(1, digit),
             SubColumn::Note => {} // handled separately
@@ -2899,6 +2904,13 @@ impl App {
         self.follow_playback = !self.follow_playback;
         let state = if self.follow_playback { "on" } else { "off" };
         self.status_message = Some(format!("Follow mode {}", state));
+    }
+
+    fn toggle_loop_pattern(&mut self) {
+        let engine = &mut self.core.engine;
+        engine.loop_pattern = !engine.loop_pattern;
+        let state = if engine.loop_pattern { "on" } else { "off" };
+        self.status_message = Some(format!("Pattern loop {}", state));
     }
 
     pub(crate) fn move_cursor_left(&mut self) {

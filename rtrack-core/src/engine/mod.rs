@@ -17,7 +17,13 @@ use crate::types::{ChannelConfig, Chord, Timbre};
 #[derive(Debug, Clone)]
 pub struct ChannelState {
     pub note: Option<u8>,
+    /// The sounding volume: what `VSL`, `RET` and tables move.
     pub volume: u8,
+    /// The last volume written in the pattern. A note without one plays at
+    /// this, not at what a slide left in `volume`.
+    pub written_volume: u8,
+    /// A `VolumeChange` has gone out since the last `VolumeReset`.
+    pub volume_sent: bool,
     pub pitch_offset: f64,
     pub porta_target: Option<u8>,
     /// Vibrato phase per effect column, and one for the table's effect, so
@@ -68,6 +74,8 @@ impl Default for ChannelState {
         Self {
             note: None,
             volume: 100,
+            written_volume: 100,
+            volume_sent: false,
             pitch_offset: 0.0,
             porta_target: None,
             vibrato_phase: [0.0; FX_COLUMNS + 1],
@@ -250,6 +258,11 @@ pub enum TrackerEvent {
     },
     /// Volume change on a channel (from volume slide).
     VolumeChange { channel: usize, volume: u8 },
+    /// Put a channel's CC 7 back to its default before a new note. A
+    /// `VolumeChange` reaches MIDI out and a SoundFont as CC 7, which
+    /// outlasts the note it was for. Built-in voices ignore this: each
+    /// takes its volume from its own note.
+    VolumeReset { channel: usize },
     /// MIDI CC (Cxx effect).
     MidiCC {
         channel: usize,
@@ -363,6 +376,10 @@ pub struct TrackerEngine {
 
     // -- Whether to wrap at end of order list --
     pub wrap_at_end: bool,
+    /// Repeat the pattern at the current order position instead of moving
+    /// on. `JMP` restarts it and `BRK` breaks to its own row. Kept across
+    /// `reset`.
+    pub loop_pattern: bool,
 
     // -- Set when the song finishes (order exhausted, no wrap) --
     pub finished: bool,
@@ -489,6 +506,7 @@ impl TrackerEngine {
             instrument_mods: Vec::new(),
             events: Vec::with_capacity(64),
             wrap_at_end,
+            loop_pattern: false,
             finished: false,
             rng: RNG_SEED,
         };
@@ -549,6 +567,11 @@ impl TrackerEngine {
         // Also on the song's last row, whose advance has just set `finished`.
         self.step_cuts();
         self.step_mods();
+        for event in &self.events {
+            if let TrackerEvent::VolumeChange { channel, .. } = event {
+                self.channel_states[*channel].volume_sent = true;
+            }
+        }
 
         self.tick += 1;
         if self.tick >= self.speed {
@@ -599,6 +622,9 @@ impl TrackerEngine {
     }
 
     fn advance_order_position(&mut self, song: &Song) {
+        if self.loop_pattern {
+            return;
+        }
         let repeat = self.order_repeat_at(song, self.order);
         self.repeat_count += 1;
         if repeat > 1 && self.repeat_count < repeat {
@@ -776,6 +802,12 @@ impl TrackerEngine {
                         }
                     }
                 }
+                if let Some(vol) = volume {
+                    self.channel_states[ch].written_volume = vol;
+                }
+                if volume.is_some() || (matches!(note, Some(Note::On { .. })) && !is_tone_porta) {
+                    self.channel_states[ch].volume = self.channel_states[ch].written_volume;
+                }
                 self.channel_states[ch].fx = fx;
                 self.apply_timbre_fx(ch, fx.iter().flatten().copied());
                 self.apply_track_fx(ch, fx.iter().flatten().copied());
@@ -794,6 +826,11 @@ impl TrackerEngine {
             // Clear previous delayed note
             self.channel_states[ch].delayed_note = None;
 
+            if let Some(vol) = volume {
+                self.channel_states[ch].written_volume = vol;
+            }
+            let written = self.channel_states[ch].written_volume;
+
             let delay = find(FxCmd::Delay).map_or(0, |f| f.param);
             let is_note_delay = delay > 0;
             let sample_offset = find(FxCmd::Offset).map_or(0, |f| f.param);
@@ -806,8 +843,11 @@ impl TrackerEngine {
                     if let Some(midi_note) = note.unwrap().to_midi_note() {
                         if is_tone_porta {
                             self.channel_states[ch].porta_target = Some(midi_note);
+                            if volume.is_some() {
+                                self.set_sounding_volume(ch, written);
+                            }
                         } else if is_note_delay {
-                            let vel = volume.unwrap_or(self.channel_states[ch].volume);
+                            let vel = written;
                             self.channel_states[ch].delayed_note =
                                 Some((midi_note, vel, false, sample_offset));
                             self.channel_states[ch].delay_tick = delay;
@@ -815,7 +855,7 @@ impl TrackerEngine {
                             self.channel_states[ch].delayed_instrument = instrument;
                             self.channel_states[ch].delayed_chord = chord_of(song, midi_note, &fx);
                         } else {
-                            let vel = volume.unwrap_or(self.channel_states[ch].volume);
+                            let vel = written;
                             let scaled_vel = self.scale_velocity(ch, vel);
                             // Reset pitch bend on new note
                             self.channel_states[ch].pitch_offset = 0.0;
@@ -825,6 +865,7 @@ impl TrackerEngine {
                                 semitone_offset: 0.0,
                             });
                             let chord = chord_of(song, midi_note, &fx);
+                            self.reset_sent_volume(ch);
                             self.emit(TrackerEvent::NoteOn {
                                 channel: ch,
                                 midi_note,
@@ -858,8 +899,8 @@ impl TrackerEngine {
                     }
                 }
                 None => {
-                    if let Some(vol) = volume {
-                        self.channel_states[ch].volume = vol;
+                    if volume.is_some() {
+                        self.set_sounding_volume(ch, written);
                     }
                     // `TBL` with no note restarts on the sounding one.
                     if tbl.is_some() && self.channel_states[ch].note.is_some() {
@@ -920,7 +961,11 @@ impl TrackerEngine {
 
         // Position jump (Bxx)
         if let Some(target_order) = jump_order {
-            let target = target_order.min(order_len.saturating_sub(1));
+            let target = if self.loop_pattern {
+                self.order
+            } else {
+                target_order.min(order_len.saturating_sub(1))
+            };
             if target <= self.order {
                 self.generation += 1;
                 self.emit(TrackerEvent::GenerationAdvanced {
@@ -996,6 +1041,7 @@ impl TrackerEngine {
                             let instrument = self.channel_states[ch].delayed_instrument.take();
                             let chord = std::mem::take(&mut self.channel_states[ch].delayed_chord);
                             let velocity = self.scale_velocity(ch, vel);
+                            self.reset_sent_volume(ch);
                             self.events.push(TrackerEvent::NoteOn {
                                 channel: ch,
                                 midi_note,
@@ -1122,9 +1168,28 @@ impl TrackerEngine {
             if volume_changed {
                 self.events.push(TrackerEvent::VolumeChange {
                     channel: ch,
-                    volume: self.channel_states[ch].volume,
+                    volume: self.scale_velocity(ch, self.channel_states[ch].volume),
                 });
             }
+        }
+    }
+
+    /// Emit a `VolumeReset` if the last note on `ch` moved its volume.
+    fn reset_sent_volume(&mut self, ch: usize) {
+        if std::mem::take(&mut self.channel_states[ch].volume_sent) {
+            self.emit(TrackerEvent::VolumeReset { channel: ch });
+        }
+    }
+
+    /// Set the volume of the note sounding on `ch`, as a volume written on
+    /// a row without a note does.
+    fn set_sounding_volume(&mut self, ch: usize, volume: u8) {
+        self.channel_states[ch].volume = volume;
+        if self.channel_states[ch].note.is_some() {
+            self.emit(TrackerEvent::VolumeChange {
+                channel: ch,
+                volume: self.scale_velocity(ch, volume),
+            });
         }
     }
 
@@ -1249,7 +1314,10 @@ impl TrackerEngine {
         if !voiced && now.volume != old.volume {
             self.events.push(TrackerEvent::VolumeChange {
                 channel: ch,
-                volume: modulated_volume(self.channel_states[ch].volume, now.volume),
+                volume: modulated_volume(
+                    self.scale_velocity(ch, self.channel_states[ch].volume),
+                    now.volume,
+                ),
             });
         }
         if !panned && now.pan != old.pan {
@@ -1334,7 +1402,7 @@ impl TrackerEngine {
             self.channel_states[ch].volume = volume;
             self.emit(TrackerEvent::VolumeChange {
                 channel: ch,
-                volume,
+                volume: self.scale_velocity(ch, volume),
             });
         }
         match step.fx {
@@ -3334,5 +3402,179 @@ mod tests {
         let mut engine = TrackerEngine::new(&song, false);
         let events = engine.process_tick(&song).to_vec();
         assert!(events.contains(&TrackerEvent::Pan { channel: 0, pan: 0 }));
+    }
+
+    fn volumes(events: &[Vec<TrackerEvent>]) -> Vec<u8> {
+        events
+            .iter()
+            .flatten()
+            .filter_map(|e| match e {
+                TrackerEvent::VolumeChange { volume, .. } => Some(*volume),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_volume_without_a_note_changes_the_sounding_note() {
+        let mut song = Song::new(1, 4);
+        song.speed = 2;
+        song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                note: c4(),
+                volume: Some(100),
+                ..Cell::default()
+            },
+        );
+        song.set_cell(
+            0,
+            1,
+            0,
+            Cell {
+                volume: Some(40),
+                ..Cell::default()
+            },
+        );
+        assert_eq!(volumes(&run_ticks(&song, 4)), vec![40]);
+    }
+
+    #[test]
+    fn a_volume_with_no_note_sounding_sends_nothing() {
+        let mut song = Song::new(1, 4);
+        song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                volume: Some(40),
+                ..Cell::default()
+            },
+        );
+        assert!(volumes(&run_ticks(&song, 2)).is_empty());
+    }
+
+    #[test]
+    fn a_note_without_a_volume_plays_at_the_last_written_one() {
+        let mut song = Song::new(1, 4);
+        song.speed = 4;
+        song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                note: c4(),
+                volume: Some(90),
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+                ..Cell::default()
+            },
+        );
+        song.set_cell(
+            0,
+            1,
+            0,
+            Cell {
+                note: c4(),
+                ..Cell::default()
+            },
+        );
+        let mut engine = TrackerEngine::new(&song, false);
+        let ons = note_ons(&song, &mut engine, 8);
+        assert_eq!(ons.iter().map(|o| o.1).collect::<Vec<_>>(), vec![90, 90]);
+    }
+
+    #[test]
+    fn a_volume_slide_keeps_the_tracks_volume_scale() {
+        let mut song = Song::new(1, 4);
+        song.speed = 2;
+        song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                note: c4(),
+                volume: Some(100),
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0A)), None],
+                ..Cell::default()
+            },
+        );
+        let mut engine = TrackerEngine::new(&song, false);
+        engine.set_channel_info(vec![ChannelInfo {
+            audible: true,
+            volume_scale: 0.5,
+            default_instrument: None,
+            pan: 0.0,
+        }]);
+        let events: Vec<_> = (0..2)
+            .map(|_| engine.process_tick(&song).to_vec())
+            .collect();
+        assert_eq!(volumes(&events), vec![45]);
+    }
+
+    #[test]
+    fn pattern_loop_stays_on_its_order_position() {
+        let mut song = Song::new(1, 2);
+        song.speed = 1;
+        song.add_order_entry();
+        // `JMP01` on the last row would leave the pattern.
+        song.set_cell(
+            0,
+            1,
+            0,
+            Cell {
+                fx: [Some(Fx::new(FxCmd::Jump, 1)), None],
+                ..Cell::default()
+            },
+        );
+        let mut engine = TrackerEngine::new(&song, true);
+        engine.loop_pattern = true;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            engine.process_tick(&song);
+            seen.push((engine.sounding_order, engine.sounding_row));
+        }
+        assert_eq!(seen, [(0, 0), (0, 1), (0, 0), (0, 1), (0, 0)]);
+
+        engine.loop_pattern = false;
+        engine.process_tick(&song);
+        engine.process_tick(&song);
+        assert_eq!(engine.sounding_order, 1);
+    }
+
+    #[test]
+    fn a_note_after_a_volume_change_resets_the_channel_volume_first() {
+        let mut song = Song::new(1, 4);
+        song.speed = 2;
+        let slid = Cell {
+            note: c4(),
+            fx: [Some(Fx::new(FxCmd::VolSlide, 0x0A)), None],
+            ..Cell::default()
+        };
+        song.set_cell(0, 0, 0, slid);
+        for row in 1..3 {
+            song.set_cell(
+                0,
+                row,
+                0,
+                Cell {
+                    note: c4(),
+                    ..Cell::default()
+                },
+            );
+        }
+        let kinds: Vec<&str> = run_ticks(&song, 6)
+            .iter()
+            .flatten()
+            .filter_map(|e| match e {
+                TrackerEvent::NoteOn { .. } => Some("on"),
+                TrackerEvent::VolumeChange { .. } => Some("volume"),
+                TrackerEvent::VolumeReset { .. } => Some("reset"),
+                _ => None,
+            })
+            .collect();
+        // One reset, before the note that follows the slide; none after.
+        assert_eq!(kinds, ["on", "volume", "reset", "on", "on"]);
     }
 }

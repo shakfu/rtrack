@@ -249,6 +249,19 @@ pub fn export_midi_with_channels(
                         ],
                     ));
                 }
+                TrackerEvent::VolumeReset { channel } => {
+                    if *channel >= song.channels {
+                        continue;
+                    }
+                    channel_events[*channel].push((
+                        abs_tick,
+                        vec![
+                            0xB0 | midi_channel(*channel),
+                            7,
+                            MIDI_DEFAULT_CHANNEL_VOLUME,
+                        ],
+                    ));
+                }
                 TrackerEvent::VolumeChange { channel, volume } => {
                     if *channel >= song.channels {
                         continue;

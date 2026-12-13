@@ -68,6 +68,7 @@ Drop `.rtrk` files onto the window to open them, or drop WAV/AIFF files to load 
 | Ctrl+Z | Undo |
 | Ctrl+Shift+Z | Redo |
 | Ctrl+F | Toggle follow mode |
+| Ctrl+T | Toggle pattern loop: repeat the playing pattern |
 | Ctrl+R | Toggle recording |
 
 ### Navigation

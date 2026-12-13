@@ -14,7 +14,7 @@ rtrack makes sound out of the box -- no external synth, DAW, or SoundFont requir
 
 - **Ableton Link** -- bidirectional tempo and transport sync with any Link-enabled application
 
-- **Pattern editing** -- modal input (Normal/Insert), piano keyboard layout, optional scale-constrained note entry and transpose (26 scales), block selection, interpolation, undo/redo, 14 effect commands
+- **Pattern editing** -- modal input (Normal/Insert), piano keyboard layout, optional scale-constrained note entry and transpose (26 scales), block selection, interpolation, undo/redo, 25 effect commands, two effect columns
 
 - **Song structure** -- multiple patterns with per-pattern row counts, order list with repeats, position jump and pattern break effects
 
@@ -80,12 +80,14 @@ Each cell has four fields:
 C-4 01 80 PVB44
  |   |  |  |
  |   |  |  +-- Effect: three-character command + hex parameter
- |   |  +----- Volume (00-FF, maps to velocity)
+ |   |  +----- Volume (00-7F, maps to velocity)
  |   +-------- Instrument number (00-FF)
  +------------ Note (C-4, F#5, etc.) or === (note off)
 ```
 
 Empty fields display as dashes: `--- -- -- ---`
+
+A volume on a row without a note sets the volume of the sounding note. A note without a volume plays at the last volume written in its track, or 100 if none was; `VSL`, `RET` and table volumes last only until the next note. An effect parameter is never remembered: `PSL00` does not continue the previous `PSL`.
 
 ## Audio Modes
 
@@ -197,7 +199,7 @@ Songs saved before format version 2 stored the key digit; they convert on load.
 
 `CUT`, `RES` and `DRV` move the filter and drive of built-in synth and sample instruments, gliding over about 5 ms. A value lasts on the track until the next command of its kind or a note of another instrument. A sample with its filter off has no cutoff to move. They do not reach a SoundFont or MIDI out, which have no filter here; `Cnn` sends a CC instead. A song using them, or `CHD`, is saved as format version 3, which rtrack 0.2.0 cannot open.
 
-`KILxx` ends the note xx ticks after its row starts. `RETxy` replays it every y ticks for the rest of the row, `x*8` velocity steps quieter each time, so `RET03` is a roll and `RET22` a fading one; the drop stays in the track volume, as `VSL`'s does. `PANxx` pans the track until the next `PAN`; the track's own pan, set in its config, is where playback starts. Pan reaches the built-in synth, samples, a SoundFont and MIDI out (CC 10). `DETxx` detunes the track up to a semitone either way until the next `DET`. Each instrument also has two modulation slots, an envelope or LFO timed in ticks, adding to volume, pitch, cutoff, drive or pan, and a sample instrument can have its own ADSR envelope in place of the default 2 ms attack and 50 ms release. A sample's loop plays forward, reverse (through to the loop end, then repeating backwards) or ping-pong. A song using any of these is saved as format version 4; rtrack 0.3.0 opens it without them and refuses to save over it.
+`KILxx` ends the note xx ticks after its row starts. `RETxy` replays it every y ticks for the rest of the row, `x*8` velocity steps quieter each time, so `RET03` is a roll and `RET22` a fading one; the drop lasts until the next note. `PANxx` pans the track until the next `PAN`; the track's own pan, set in its config, is where playback starts. Pan reaches the built-in synth, samples, a SoundFont and MIDI out (CC 10). `DETxx` detunes the track up to a semitone either way until the next `DET`. Each instrument also has two modulation slots, an envelope or LFO timed in ticks, adding to volume, pitch, cutoff, drive or pan, and a sample instrument can have its own ADSR envelope in place of the default 2 ms attack and 50 ms release. A sample's loop plays forward, reverse (through to the loop end, then repeating backwards) or ping-pong. A song using any of these is saved as format version 4; rtrack 0.3.0 opens it without them and refuses to save over it.
 
 Effects use a sub-tick engine: each row is divided into `speed` ticks (default 6). Tick 0 triggers notes; ticks 1+ process continuous effects like portamento and vibrato.
 
@@ -258,7 +260,7 @@ TUI: `:table` opens the table of the instrument under the cursor, `:table NN` ta
 
 - Configurable pitch bend range per instrument (default +/-2 semitones)
 
-- Per-instrument drive and filter, applied to each voice before its envelope, so an instrument sounds the same on any track. Sample instruments have drive and a low-, high- or band-pass filter (TUI sample editor, GUI instrument editor); synth instruments add drive in front of their own filter. Both are off by default and work alongside the track's effects. Pattern commands cannot change them yet.
+- Per-instrument drive and filter, applied to each voice before its envelope, so an instrument sounds the same on any track. Sample instruments have drive and a low-, high- or band-pass filter (TUI sample editor, GUI instrument editor); synth instruments add drive in front of their own filter. Both are off by default and work alongside the track's effects. `CUT`, `RES` and `DRV` move them from the pattern.
 
 ### Sample Directory
 

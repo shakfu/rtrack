@@ -59,6 +59,9 @@ pub struct PreviewNote {
     /// Track the note was played on.
     pub channel: u8,
     pub note: u8,
+    /// The instrument it was routed through; a later preview through the
+    /// same one joins it.
+    pub instrument: Option<u8>,
     pub started: Instant,
     /// Whether the note has to be stopped explicitly.
     ///
@@ -127,7 +130,12 @@ pub struct TrackerCore {
     pub midi_learn_pending: Option<(usize, LearnableParam)>,
 
     // -- Preview --
-    pub preview_note: Option<PreviewNote>,
+    /// Previews still sounding or tracked, oldest first. Notes previewed
+    /// through one instrument on one track stack, so a chord can be heard.
+    pub preview_notes: Vec<PreviewNote>,
+
+    /// Tracks whose CC 7 playback has moved; `stop` puts them back.
+    volume_sent: [bool; MAX_CHANNELS],
 
     /// The auto-save file this session last wrote, if any.
     ///
@@ -222,7 +230,8 @@ impl TrackerCore {
             dirty: false,
             midi_cc_mappings: Vec::new(),
             midi_learn_pending: None,
-            preview_note: None,
+            preview_notes: Vec::new(),
+            volume_sent: [false; MAX_CHANNELS],
             autosave_written: None,
             loaded_from_newer: false,
             scheduled_frame: None,
@@ -354,7 +363,8 @@ impl TrackerCoreBuilder {
             dirty: false,
             midi_cc_mappings: Vec::new(),
             midi_learn_pending: None,
-            preview_note: None,
+            preview_notes: Vec::new(),
+            volume_sent: [false; MAX_CHANNELS],
             autosave_written: None,
             loaded_from_newer: false,
             scheduled_frame: None,
@@ -626,6 +636,11 @@ impl TrackerCore {
         self.scheduled_frame = None;
         for ch in 0..self.engine.channel_states.len() {
             self.send_pitch_bend(ch as u8, PITCH_BEND_CENTER);
+        }
+        for ch in 0..MAX_CHANNELS {
+            if std::mem::take(&mut self.volume_sent[ch]) {
+                self.send_cc(ch as u8, 7, MIDI_DEFAULT_CHANNEL_VOLUME);
+            }
         }
         self.reset_channel_timbre();
         self.send_all_notes_off();
@@ -907,6 +922,7 @@ impl TrackerCore {
                         instrument,
                         sample_offset,
                         chord,
+                        false,
                     );
                 }
                 TrackerEvent::NoteOff { channel } => {
@@ -929,7 +945,16 @@ impl TrackerCore {
                         audio.channel_pitch(at, channel as u8, semitone_offset as f32);
                     }
                 }
+                TrackerEvent::VolumeReset { channel } => {
+                    self.send_cc(channel as u8, 7, MIDI_DEFAULT_CHANNEL_VOLUME);
+                    if let Some(sent) = self.volume_sent.get_mut(channel) {
+                        *sent = false;
+                    }
+                }
                 TrackerEvent::VolumeChange { channel, volume } => {
+                    if let Some(sent) = self.volume_sent.get_mut(channel) {
+                        *sent = true;
+                    }
                     self.send_cc(channel as u8, 7, volume);
                     let at = self.scheduled_frame;
                     if let Some(ref mut audio) = self.audio {
@@ -1151,12 +1176,13 @@ impl TrackerCore {
         velocity: u8,
         instrument: Option<u8>,
     ) {
-        self.route_note_on(channel, note, velocity, instrument, 0, [None; 4]);
+        self.route_note_on(channel, note, velocity, instrument, 0, [None; 4], false);
     }
 
     /// [`Self::send_note_on_with_instrument`], starting a sample
     /// `sample_offset`/256 of the way into its played span (`OFS`), with
     /// `chord`'s notes beside it (`CHD`).
+    #[allow(clippy::too_many_arguments)]
     fn route_note_on(
         &mut self,
         channel: u8,
@@ -1165,10 +1191,16 @@ impl TrackerCore {
         instrument: Option<u8>,
         sample_offset: u8,
         chord: crate::types::Chord,
+        stack: bool,
     ) {
         use crate::audio::AddedVoice;
         use crate::routing::{route, Route};
-        let extras = chord.into_iter().flatten();
+        // A stacked note is added beside the track's notes, as a chord's
+        // are, instead of replacing them.
+        let extras = stack
+            .then_some(note)
+            .into_iter()
+            .chain(chord.into_iter().flatten());
 
         // Where this track's last external note went.
         let prev_out = self.midi_out(channel);
@@ -1207,6 +1239,7 @@ impl TrackerCore {
             Route::Sample(sid, fx) => {
                 if let Some(ref mut audio) = self.audio {
                     match at {
+                        _ if stack => {}
                         // A note from a pattern row takes the channel over,
                         // the way a tracker channel has always worked.
                         Some(frame) => audio.sample_note_on_at(
@@ -1263,7 +1296,9 @@ impl TrackerCore {
             Route::Preset(program) => {
                 let sf2_ch = self.midi_channel_for(channel as usize);
                 if let Some(audio) = self.audio.as_mut().filter(|a| a.has_sf2()) {
-                    audio.sf2_program_note_on(at, sf2_ch, program, note, velocity);
+                    if !stack {
+                        audio.sf2_program_note_on(at, sf2_ch, program, note, velocity);
+                    }
                     for n in extras {
                         audio.add_note(at, sf2_ch, n, velocity, AddedVoice::Sf2);
                     }
@@ -1272,7 +1307,9 @@ impl TrackerCore {
                 crate::audio::synth::SynthParams::from_patch(program)
             }
             Route::ChannelVoice => {
-                self.send_note_on(channel, note, velocity);
+                if !stack {
+                    self.send_note_on(channel, note, velocity);
+                }
                 let sf2_ch = self.midi_channel_for(channel as usize);
                 if let Some(ref mut audio) = self.audio {
                     // As `send_note_on` picks it.
@@ -1291,7 +1328,9 @@ impl TrackerCore {
                 // `port` is `Some(None)` when its port is absent, which
                 // `external_port` has reported.
                 if let Some(Some(port)) = port {
-                    self.send_external_note(channel, port, out, program, note, velocity);
+                    if !stack {
+                        self.send_external_note(channel, port, out, program, note, velocity);
+                    }
                     let (port, out) = self.midi_out(channel);
                     for n in extras {
                         let _ = self.midi.add_note_to(port, out, n, velocity);
@@ -1300,7 +1339,9 @@ impl TrackerCore {
                 }
                 let sf2_ch = self.midi_channel_for(channel as usize);
                 if let Some(audio) = self.audio.as_mut().filter(|a| a.has_sf2()) {
-                    audio.sf2_program_note_on(at, sf2_ch, program, note, velocity);
+                    if !stack {
+                        audio.sf2_program_note_on(at, sf2_ch, program, note, velocity);
+                    }
                     for n in extras {
                         audio.add_note(at, sf2_ch, n, velocity, AddedVoice::Sf2);
                     }
@@ -1312,6 +1353,7 @@ impl TrackerCore {
         };
         if let Some(ref mut audio) = self.audio {
             match at {
+                _ if stack => {}
                 Some(frame) => {
                     audio.note_on_with_params_at(frame, channel, note, velocity, &params)
                 }
@@ -1369,37 +1411,68 @@ impl TrackerCore {
         velocity: u8,
         instrument: Option<u8>,
     ) {
-        if let Some(previous) = self.preview_note.take() {
-            self.send_channel_note_off(previous.channel);
+        // The same note again restarts it.
+        if let Some(i) = self
+            .preview_notes
+            .iter()
+            .position(|p| p.channel == channel && p.note == note)
+        {
+            if self.preview_notes.remove(i).needs_note_off {
+                self.send_note_off(channel, note);
+            }
+        }
+        // Previews through another instrument on this track end; the rest
+        // are joined.
+        let stack = self
+            .preview_notes
+            .iter()
+            .any(|p| p.channel == channel && p.instrument == instrument);
+        if !stack && self.preview_notes.iter().any(|p| p.channel == channel) {
+            self.preview_notes.retain(|p| p.channel != channel);
+            self.send_channel_note_off(channel);
+        }
+        if self.preview_notes.len() >= MAX_PREVIEW_NOTES {
+            let oldest = self.preview_notes.remove(0);
+            if oldest.needs_note_off {
+                self.send_note_off(oldest.channel, oldest.note);
+            }
         }
         let needs_note_off = !self.instrument_is_one_shot_sample(instrument);
-        if instrument.is_some() {
-            self.send_note_on_with_instrument(channel, note, velocity, instrument);
+        if stack || instrument.is_some() {
+            self.route_note_on(channel, note, velocity, instrument, 0, [None; 4], stack);
         } else {
             self.send_note_on(channel, note, velocity);
         }
-        self.preview_note = Some(PreviewNote {
+        self.preview_notes.push(PreviewNote {
             channel,
             note,
+            instrument,
             started: Instant::now(),
             needs_note_off,
         });
     }
 
-    /// Silence the preview note if its timeout has elapsed.
+    /// Silence each preview note whose timeout has elapsed.
     pub fn expire_preview_note(&mut self) {
-        if let Some(preview) = self.preview_note {
-            let elapsed = preview.started.elapsed();
-            if elapsed > std::time::Duration::from_millis(PREVIEW_NOTE_TIMEOUT_MS) {
+        let timeout = std::time::Duration::from_millis(PREVIEW_NOTE_TIMEOUT_MS);
+        // A one-shot ends on its own; its record is dropped once the voice
+        // has long since ended.
+        let one_shot = std::time::Duration::from_millis(PREVIEW_ONE_SHOT_MAX_MS);
+        let mut i = 0;
+        while i < self.preview_notes.len() {
+            let preview = self.preview_notes[i];
+            let limit = if preview.needs_note_off {
+                timeout
+            } else {
+                one_shot
+            };
+            if preview.started.elapsed() > limit {
+                self.preview_notes.remove(i);
                 if preview.needs_note_off {
-                    self.send_channel_note_off(preview.channel);
-                    self.preview_note = None;
-                } else if elapsed > std::time::Duration::from_millis(PREVIEW_ONE_SHOT_MAX_MS) {
-                    // Stop tracking it; the voice has long since ended on its
-                    // own, and holding the record would suppress the note-off
-                    // for whatever is previewed next.
-                    self.preview_note = None;
+                    self.send_note_off(preview.channel, preview.note);
                 }
+            } else {
+                i += 1;
             }
         }
         // Both frontends call this every UI frame, which makes it the natural
@@ -3227,7 +3300,15 @@ mod tests {
         let mut core = TrackerCoreBuilder::new().headless().build();
         core.midi.user_selected = true;
         core.instruments[3].kind = external(None);
-        core.route_note_on(0, 60, 100, Some(3), 0, [Some(64), Some(67), None, None]);
+        core.route_note_on(
+            0,
+            60,
+            100,
+            Some(3),
+            0,
+            [Some(64), Some(67), None, None],
+            false,
+        );
         core.send_channel_note_off(0);
         let notes = |status: u8| -> Vec<u8> {
             core.midi

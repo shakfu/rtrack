@@ -25,7 +25,7 @@ What remains to make rtrack expressive, ranked by musical payoff per unit of wor
 3. Performance: G11 option 2, pattern queueing at pattern end, works with one global position. Decide first whether live use is a goal; if not, close G3 and G11
 4. Entry speed:
    - [ ] Humanize or randomize a selection (volume, `DEL` timing). `RND` is per cell
-   - [ ] Live MIDI chord capture (`preview_note` holds one note; see G12 below)
+   - [ ] Live MIDI chord capture: previewed notes now stack (`preview_notes`), but a played chord is still recorded one note per row; see G12 below
    - [ ] Keybinding customization step 2 (`docs/dev/keybindings.md`)
    - [ ] TUI track config: Volume and Pan fields (`docs/frontend-differences.md` row 12)
 

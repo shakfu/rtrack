@@ -59,7 +59,10 @@ fn a_one_shot_sample_preview_is_not_cut_off_by_the_timeout() {
     core.load_file(&path).unwrap();
 
     core.preview_note_for_cell(0, 0, 0, 60, 100);
-    let preview = core.preview_note.expect("no preview was registered");
+    let preview = core
+        .preview_notes
+        .last()
+        .expect("no preview was registered");
     assert!(
         !preview.needs_note_off,
         "a one-shot sample would be truncated by an explicit note-off"
@@ -74,7 +77,10 @@ fn a_synth_preview_is_still_stopped_by_the_timeout() {
         .headless()
         .build();
     core.preview_note_for_cell(0, 0, 0, 60, 100);
-    let preview = core.preview_note.expect("no preview was registered");
+    let preview = core
+        .preview_notes
+        .last()
+        .expect("no preview was registered");
     assert!(
         preview.needs_note_off,
         "a synth note must be stopped explicitly"
@@ -111,9 +117,50 @@ fn a_looping_sample_preview_is_still_stopped_by_the_timeout() {
     core.channels[0].default_instrument = Some(0);
 
     core.preview_note_for_cell(0, 0, 0, 60, 100);
-    let preview = core.preview_note.expect("no preview was registered");
+    let preview = core
+        .preview_notes
+        .last()
+        .expect("no preview was registered");
     assert!(
         preview.needs_note_off,
         "a looping sample never ends on its own"
     );
+}
+
+#[test]
+fn previews_through_one_instrument_stack_and_another_instrument_replaces_them() {
+    let mut core = TrackerCoreBuilder::new()
+        .song_size(2, 16)
+        .headless()
+        .build();
+    let held = |core: &rtrack_core::TrackerCore| -> Vec<(u8, u8)> {
+        core.preview_notes
+            .iter()
+            .map(|p| (p.channel, p.note))
+            .collect()
+    };
+    core.preview_note_with_instrument(0, 60, 100, Some(1));
+    core.preview_note_with_instrument(0, 64, 100, Some(1));
+    core.preview_note_with_instrument(1, 67, 100, Some(1));
+    assert_eq!(held(&core), [(0, 60), (0, 64), (1, 67)]);
+
+    // The same note again is one note, not two.
+    core.preview_note_with_instrument(0, 60, 100, Some(1));
+    assert_eq!(held(&core), [(0, 64), (1, 67), (0, 60)]);
+
+    core.preview_note_with_instrument(0, 72, 100, Some(2));
+    assert_eq!(held(&core), [(1, 67), (0, 72)]);
+}
+
+#[test]
+fn the_oldest_preview_ends_when_too_many_are_held() {
+    let mut core = TrackerCoreBuilder::new()
+        .song_size(1, 16)
+        .headless()
+        .build();
+    for note in 60..70 {
+        core.preview_note_with_instrument(0, note, 100, Some(1));
+    }
+    let notes: Vec<u8> = core.preview_notes.iter().map(|p| p.note).collect();
+    assert_eq!(notes, (62..70).collect::<Vec<u8>>());
 }

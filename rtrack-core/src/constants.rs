@@ -15,6 +15,9 @@ pub const MIDI_MAX_VALUE: u8 = 0x7F;
 /// Default MIDI velocity when none is specified.
 pub const MIDI_DEFAULT_VELOCITY: u8 = MIDI_MAX_VALUE;
 
+/// Channel volume (CC 7) a MIDI device and a SoundFont start with.
+pub const MIDI_DEFAULT_CHANNEL_VOLUME: u8 = 100;
+
 /// Number of MIDI channels.
 pub const MIDI_CHANNELS: usize = 16;
 
@@ -136,6 +139,9 @@ pub const MAX_CHANNEL_NAME: usize = 8;
 
 /// Preview note auto-off timeout in milliseconds.
 pub const PREVIEW_NOTE_TIMEOUT_MS: u64 = 250;
+
+/// Most preview notes sounding at once; one more ends the oldest.
+pub const MAX_PREVIEW_NOTES: usize = 8;
 
 /// How far ahead of the audio clock the sequencer schedules note events,
 /// in seconds.

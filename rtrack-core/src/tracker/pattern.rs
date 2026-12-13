@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::fx::{Fx, FxCmd};
-use crate::constants::{EFFECT_SET_SPEED, MIDI_MAX_NOTE, SEMITONES_PER_OCTAVE};
+use crate::constants::{EFFECT_SET_SPEED, MIDI_MAX_NOTE, MIDI_MAX_VALUE, SEMITONES_PER_OCTAVE};
 use crate::theory::ScaleSetting;
 
 /// A musical note pitch (C, C#, D, ... B)
@@ -281,6 +281,21 @@ impl Cell {
             && self.instrument.is_none()
             && self.volume.is_none()
             && self.fx.iter().all(Option::is_none)
+    }
+
+    /// Type a hex digit into the volume, which runs `00`-`7F`. A pair above
+    /// `7F` typed from an empty or one-digit field gives `7F`; a digit typed
+    /// over a full field starts again. Shared by both frontends.
+    pub fn enter_volume_digit(&mut self, digit: u8) {
+        let current = self.volume.unwrap_or(0);
+        let typed = ((current & 0x0F) << 4) | digit;
+        self.volume = Some(if typed <= MIDI_MAX_VALUE {
+            typed
+        } else if current <= 0x0F {
+            MIDI_MAX_VALUE
+        } else {
+            digit
+        });
     }
 
     /// Type one hex digit into effect column `col`.
@@ -816,5 +831,21 @@ mod tests {
             octave: 9,
         };
         assert_eq!(g9.transposed(12).to_midi_note(), Some(127));
+    }
+
+    #[test]
+    fn volume_entry_stays_within_7f() {
+        let typed = |digits: &[u8]| {
+            let mut cell = Cell::default();
+            for d in digits {
+                cell.enter_volume_digit(*d);
+            }
+            cell.volume
+        };
+        assert_eq!(typed(&[4, 0]), Some(0x40));
+        assert_eq!(typed(&[8, 0]), Some(0x7F));
+        assert_eq!(typed(&[0xF, 0xF]), Some(0x7F));
+        // Typing over a full field starts again.
+        assert_eq!(typed(&[7, 0xF, 2, 0]), Some(0x20));
     }
 }

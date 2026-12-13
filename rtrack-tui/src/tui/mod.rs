@@ -625,6 +625,13 @@ fn build_help_lines(theme: &Theme) -> Vec<Line<'static>> {
             Span::styled("Toggle follow mode (cursor follows playback)", text_style),
         ]),
         Line::from(vec![
+            Span::styled("  Ctrl+T :loop ", key_style),
+            Span::styled(
+                "Toggle pattern loop (repeat the playing pattern)",
+                text_style,
+            ),
+        ]),
+        Line::from(vec![
             Span::styled("  Ctrl+R       ", key_style),
             Span::styled(
                 "Toggle recording (punch-in MIDI notes during playback)",

@@ -1175,6 +1175,7 @@ impl RtrackApp {
                             ("Ctrl+N", "New pattern (insert after current)"),
                             ("Ctrl+D", "Clone pattern (insert after current)"),
                             ("Ctrl+F", "Toggle follow mode"),
+                            ("Ctrl+T", "Toggle pattern loop"),
                             ("Ctrl+R", "Toggle recording"),
                             ("Enter", "Open track config (Normal mode)"),
                         ], dim);

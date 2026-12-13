@@ -170,6 +170,8 @@ impl RtrackApp {
 
             // Follow mode toggle
             ui.checkbox(&mut self.follow_playback, "Follow");
+            ui.checkbox(&mut self.core.engine.loop_pattern, "Loop")
+                .on_hover_text("Repeat the playing pattern (Ctrl+T)");
 
             ui.separator();
 

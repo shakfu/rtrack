@@ -84,6 +84,9 @@ impl RtrackApp {
             if ctrl && input.key_pressed(Key::F) {
                 actions.push(Action::ToggleFollow);
             }
+            if ctrl && input.key_pressed(Key::T) {
+                actions.push(Action::ToggleLoopPattern);
+            }
             if ctrl && input.key_pressed(Key::R) {
                 actions.push(Action::ToggleRecording);
             }
@@ -737,6 +740,12 @@ impl RtrackApp {
                 let state = if self.follow_playback { "on" } else { "off" };
                 self.status_message = Some(format!("Follow {}", state));
             }
+            Action::ToggleLoopPattern => {
+                let engine = &mut self.core.engine;
+                engine.loop_pattern = !engine.loop_pattern;
+                let state = if engine.loop_pattern { "on" } else { "off" };
+                self.status_message = Some(format!("Pattern loop {}", state));
+            }
             Action::ToggleRecording => {
                 self.core.recording = !self.core.recording;
                 let state = if self.core.recording { "on" } else { "off" };
@@ -1130,10 +1139,7 @@ impl RtrackApp {
                 let current = cell.instrument.unwrap_or(0);
                 cell.instrument = Some((current << 4) | digit);
             }
-            SubColumn::Volume => {
-                let current = cell.volume.unwrap_or(0);
-                cell.volume = Some((current << 4) | digit);
-            }
+            SubColumn::Volume => cell.enter_volume_digit(digit),
             SubColumn::Effect => cell.enter_effect_digit(0, digit),
             SubColumn::Effect2 => cell.enter_effect_digit(1, digit),
             SubColumn::Note => {}
@@ -1419,6 +1425,7 @@ enum Action {
     MatrixNewPattern,
     MatrixClonePattern,
     ToggleFollow,
+    ToggleLoopPattern,
     ToggleRecording,
     ExportMidi,
     ExportWav,

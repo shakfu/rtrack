@@ -18,7 +18,7 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 
 - **TUI: `u` undoes in Normal mode.** In Insert mode it stays a note key.
 
-- **`RETxy` retriggers the note** every `y` ticks for the rest of its row, `x * 8` velocity steps quieter each time, for rolls and stutters. The drop stays in the track volume, as `VSL`'s does. A table row can carry it; a retrigger restarts the instrument's mod slots, as a note does, but not its table. Format version 4.
+- **`RETxy` retriggers the note** every `y` ticks for the rest of its row, `x * 8` velocity steps quieter each time, for rolls and stutters. The drop lasts until the next note. A table row can carry it; a retrigger restarts the instrument's mod slots, as a note does, but not its table. Format version 4.
 
 - **`PANxx` pans a track** from the pattern or a table row: `00` left, `80` centre, `FF` right, until the next `PAN`. It reaches the built-in synth and samples, a SoundFont and MIDI out as CC 10, and render and MIDI export, which also write the track's own pan. Format version 4.
 
@@ -32,7 +32,27 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 
 - **`Pan` is a mod slot destination,** `amount` `PAN` steps at full, around the last `PAN` or the track's own pan. An LFO gives autopan and an envelope a sweep. Voices now glide to a new pan over about 5 ms, as they do for `CUT`, because a pan moved every tick otherwise steps audibly.
 
+- **Pattern loop.** Playback repeats the pattern at the current order position until turned off; `JMP` restarts it and `BRK` breaks to its own row. TUI: Ctrl+T or `:loop`. GUI: Ctrl+T or Loop in the transport bar. Exports ignore it.
+
+- **Previewed notes stack,** so a chord can be heard while entering it. Notes previewed on one track through one instrument sound together, up to 8, each ending after its own timeout; a preview through another instrument ends them. `TrackerCore::preview_note` becomes `preview_notes`. Recording a played chord into a row is still not built.
+
+### Changed
+
+- **A note without a volume plays at the last volume written in its track,** or 100 if none was. It used to play at whatever `VSL`, `RET` or a table had left, so a note after a fade-out was silent. A song that relied on a slide carrying into later notes plays those notes louder.
+
+  The last written volume over the FT2 rule, a reset on every note with an instrument: songs that write a volume once and use no slide play as before.
+
+- **Volume entry stops at `7F`.** The column showed `00`-`FF`, but playback clamps to 127, so `80`-`FF` all sounded as `7F`. Typing a pair above `7F` now gives `7F`. Stored values above it still load and play as `7F`.
+
 ### Fixed
+
+- **A volume on a row without a note did nothing.** It was stored for the next note and never sent to the sounding one. It now sets the sounding note's volume, also on a `PSL` row, where it was dropped.
+
+- **`VSL`, a table volume or a volume mod slot dropped the track's volume.** Their volume events carried the unscaled value, so on a track at volume 0.5 the first slide tick doubled the note's level.
+
+- **A volume change outlasted its note on MIDI out and a SoundFont.** `VSL`, a table volume and a volume-only row go out as CC 7, which stays on the channel, so a note after a fade stayed quiet there whatever its own volume. The engine now emits `TrackerEvent::VolumeReset` before the next note, sent as CC 7 = 100, and stopping playback sends the same on tracks that moved it. Live playback, render and MIDI export follow it.
+
+  100, the General MIDI default, over restoring the last value seen: rtrack cannot read a device's channel volume. A channel volume set by hand on the device is replaced after the first slide.
 
 - **`--render` and `--play` carried on when the song failed to load.** The failure went to a status line no screen showed, so a missing or corrupt file wrote a silent WAV and printed `Done.`. Both now exit 1 and name the file, and write nothing. A load that drops or repairs something, such as a missing sample, prints a note and continues.
 

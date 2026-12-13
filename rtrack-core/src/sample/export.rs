@@ -441,6 +441,12 @@ fn render_song_streaming(
                         );
                     }
                 }
+                TrackerEvent::VolumeReset { channel } => {
+                    if let Some(sf2) = sf2.as_mut() {
+                        let volume = crate::constants::MIDI_DEFAULT_CHANNEL_VOLUME as i32;
+                        sf2.process_midi_message(sf2_channel(*channel) as i32, 0xB0, 7, volume);
+                    }
+                }
                 TrackerEvent::VolumeChange { channel, volume } => {
                     let voice = (*channel & 0x0F) as u8;
                     let sf2_ch = sf2_channel(*channel);
