@@ -91,6 +91,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     match app.mode {
         Mode::MidiPortSelect => draw_port_selector(f, app, &theme),
         Mode::Help => draw_help(f, app, &theme),
+        Mode::FieldHelp => draw_field_help(f, app, &theme),
         Mode::SongSettings => draw_song_settings(f, app, &theme),
         Mode::InstrumentList => draw_instrument_list(f, app, &theme),
         Mode::Modulation => {
@@ -299,6 +300,18 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         return;
     }
 
+    // What the field under the cursor is, right-aligned. It takes its width
+    // first, so a long message is clipped at its edge rather than hiding it.
+    let mut area = area;
+    if let Some(hint) = app.field_hint() {
+        let hint = Span::styled(format!(" {hint} "), Style::default().fg(theme.status_text));
+        let width = (hint.width() as u16).min(area.width);
+        let [rest, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(width)]).areas(area);
+        f.render_widget(Paragraph::new(Line::from(hint)), right);
+        area = rest;
+    }
+
     let midi_status = if app.core.midi.send_error_count > 0 {
         Span::styled(
             format!(" MIDI:ERR({}) ", app.core.midi.send_error_count),
@@ -327,7 +340,7 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
                 .fg(theme.mode_port_select)
                 .add_modifier(Modifier::BOLD),
         ),
-        Mode::Help => Span::styled(
+        Mode::Help | Mode::FieldHelp => Span::styled(
             " HELP ",
             Style::default()
                 .fg(theme.mode_help)
@@ -436,30 +449,9 @@ fn draw_status_bar(f: &mut Frame, app: &App, area: Rect, theme: &Theme) {
         spans.extend(meter_spans);
     } else {
         spans.push(Span::styled(
-            " [:]Cmd [F1]Help [Space]Play/Stop [Esc]Mode [Tab]Page [q]Quit ",
+            " [:]Cmd [?]Field [F1]Help [Space]Play/Stop [Esc]Mode [Tab]Page [q]Quit ",
             Style::default().fg(theme.status_hint),
         ));
-    }
-
-    // What the field under the cursor is, right-aligned, if there is room.
-    if app.field_hints && matches!(app.mode, Mode::Normal | Mode::Insert) {
-        let order = app.current_order_position();
-        if let Some(&pattern) = app.core.song.order.get(order) {
-            let cell = app
-                .core
-                .song
-                .cell_at(pattern, app.cursor_row, app.cursor_channel);
-            let hint = format!(
-                " {} ",
-                rtrack_core::editor::field_hint(app.cursor_channel, app.cursor_sub, cell)
-            );
-            let used: usize = spans.iter().map(|s| s.width()).sum();
-            let width = area.width as usize;
-            if used + hint.len() <= width {
-                spans.push(Span::raw(" ".repeat(width - used - hint.len())));
-                spans.push(Span::styled(hint, Style::default().fg(theme.status_text)));
-            }
-        }
     }
 
     let status = Paragraph::new(Line::from(spans));
@@ -672,6 +664,10 @@ fn build_help_lines(theme: &Theme) -> Vec<Line<'static>> {
         Line::from(vec![
             Span::styled("  :            ", key_style),
             Span::styled("Command mode (vim-style)", text_style),
+        ]),
+        Line::from(vec![
+            Span::styled("  ?            ", key_style),
+            Span::styled("Explain the field under the cursor", text_style),
         ]),
         Line::from(vec![
             Span::styled("  Ins / Bksp   ", key_style),
@@ -933,6 +929,67 @@ fn draw_help(f: &mut Frame, app: &App, theme: &Theme) {
     );
 
     f.render_widget(help, popup_area);
+}
+
+/// The `?` popup: what the field under the cursor holds and does.
+fn draw_field_help(f: &mut Frame, app: &App, theme: &Theme) {
+    let help = app.field_help();
+    let area = f.area();
+    let width = 64.min(area.width.saturating_sub(4));
+    // Wrapped here, not by the Paragraph, so the line count is the height.
+    let inner = width.saturating_sub(2) as usize;
+    let styled = |text: &str, style: Style| {
+        wrap(text, inner)
+            .into_iter()
+            .map(move |l| Line::from(Span::styled(l, style)))
+    };
+    let mut lines: Vec<Line> =
+        styled(&help.hint, Style::default().add_modifier(Modifier::BOLD)).collect();
+    if let Some(syntax) = &help.syntax {
+        lines.extend(styled(syntax, Style::default().fg(theme.status_hint)));
+    }
+    lines.push(Line::from(""));
+    lines.extend(styled(help.body, Style::default()));
+
+    let popup_area = centered_rect(width, lines.len() as u16 + 2, area);
+    f.render_widget(Clear, popup_area);
+    f.render_widget(
+        Paragraph::new(lines).block(
+            Block::default()
+                .title(" Field help: any key closes ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(theme.popup_border)),
+        ),
+        popup_area,
+    );
+}
+
+/// Greedy word wrap of `text` to `width` display columns. A word wider than
+/// `width` is split between characters.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let cols = |s: &str| Span::raw(s).width();
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && cols(&line) + 1 + cols(word) > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        for ch in word.chars() {
+            let mut buf = [0u8; 4];
+            if !line.is_empty() && cols(&line) + cols(ch.encode_utf8(&mut buf)) > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push(ch);
+        }
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
 }
 
 fn draw_song_settings(f: &mut Frame, app: &App, theme: &Theme) {
@@ -2030,6 +2087,84 @@ mod tests {
         assert_eq!(line(2), "    | 1          [---]   | 2          [---]   | 3          [---]   | 4          [---]               ");
         assert_eq!(line(3), "00  | C-4  01  40  ----- | ---  --  --  ----- | ---  --  --  ----- | ---  --  --  -----             ");
         assert_eq!(line(4), "01  | ---  --  --  ----- | ---  --  --  ----- | ---  --  --  ----- | ---  --  --  -----             ");
+    }
+
+    #[test]
+    fn a_long_status_message_does_not_hide_the_field_hint() {
+        use rtrack_core::editor::SubColumn;
+        use rtrack_core::tracker::{Cell, Fx, FxCmd};
+        let mut app = make_app();
+        app.core.song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+                ..Cell::default()
+            },
+        );
+        app.cursor_sub = SubColumn::Effect;
+        app.status_message = Some("x".repeat(200));
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let last: String = (0..100).map(|x| buf[(x, 31)].symbol()).collect();
+        let hint = format!(
+            " 1 Effect 1: VSL0F volume down 15 per tick, {} per row ",
+            15 * (app.core.song.speed as u32 - 1)
+        );
+        assert!(last.ends_with(&hint), "{last:?}");
+        assert!(last.contains("xxx"), "{last:?}");
+    }
+
+    #[test]
+    fn wrap_breaks_between_words_and_splits_only_overlong_ones() {
+        assert_eq!(wrap("aa bb cc", 5), ["aa bb", "cc"]);
+        assert_eq!(wrap("aa bb", 5), ["aa bb"]);
+        assert_eq!(wrap("abcdefg hi", 3), ["abc", "def", "g", "hi"]);
+        assert_eq!(wrap("", 5), [""]);
+        // Width is display columns, not bytes.
+        assert_eq!(wrap("\u{e9}\u{e9} x", 4), ["\u{e9}\u{e9} x"]);
+    }
+
+    #[test]
+    fn question_mark_explains_the_field_under_the_cursor() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        use rtrack_core::editor::SubColumn;
+        use rtrack_core::tracker::{Cell, Fx, FxCmd};
+        let mut app = make_app();
+        app.core.song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+                ..Cell::default()
+            },
+        );
+        app.cursor_sub = SubColumn::Effect;
+        app.mode = Mode::Normal;
+        app.handle_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT));
+        assert_eq!(app.mode, Mode::FieldHelp);
+
+        let mut terminal = Terminal::new(TestBackend::new(100, 32)).unwrap();
+        terminal.draw(|f| draw(f, &app)).unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let screen: String = (0..32)
+            .map(|y| (0..100).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("VSL0F volume down 15 per tick"), "{screen}");
+        assert!(screen.contains("VSLxy volume slide: up x, down y per tick"));
+        assert!(screen.contains("Changes the track's volume"));
+        // The popup is exactly tall enough for the whole wrapped text: the
+        // last line is directly above the bottom border.
+        let rows: Vec<&str> = screen.lines().collect();
+        let last = rows.iter().position(|r| r.contains("written.")).unwrap();
+        assert!(rows[last + 1].contains('\u{2514}'), "{screen}");
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        assert_eq!(app.mode, Mode::Normal);
     }
 
     #[test]

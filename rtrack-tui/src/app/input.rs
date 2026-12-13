@@ -2039,11 +2039,11 @@ impl App {
                 self.mode = Mode::Normal;
                 self.status_message = Some(match self.core.audio_stats() {
                     Some(stats) if stats.all_clear() => format!(
-                        "Audio OK: nothing dropped or rescheduled ({} oversized callbacks)",
+                        "Audio OK since play: nothing dropped or rescheduled ({} oversized callbacks)",
                         stats.oversized_callbacks
                     ),
                     Some(stats) => format!(
-                        "Audio: {} commands dropped, {} applied early, {} oversized callbacks",
+                        "Audio since play: {} commands dropped, {} applied early, {} oversized callbacks",
                         stats.commands_dropped,
                         stats.commands_applied_early,
                         stats.oversized_callbacks
@@ -2190,6 +2190,8 @@ impl App {
             Mode::Insert => self.handle_insert_key(key),
             Mode::MidiPortSelect => self.handle_port_select_key(key),
             Mode::Help => self.handle_help_key(key),
+            // Any key closes it; it holds nothing to navigate.
+            Mode::FieldHelp => self.mode = Mode::Normal,
             Mode::SongSettings => self.handle_song_settings_key(key),
             Mode::InstrumentList => self.handle_instrument_list_key(key),
             Mode::Modulation => self.handle_modulation_key(key),
@@ -2541,6 +2543,7 @@ impl App {
                 }
             }
             KeyCode::Esc => self.mode = Mode::Insert,
+            KeyCode::Char('?') => self.mode = Mode::FieldHelp,
 
             // BPM
             // Undo, as in vi. Normal mode only: in Insert mode `u` is a note.

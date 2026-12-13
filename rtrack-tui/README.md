@@ -95,6 +95,7 @@ Use `+`/`-` to shift octave. Tab/Shift+Tab to cycle tracks, arrow keys to naviga
 |-----|--------|
 | q | Quit (confirms if unsaved changes) |
 | `:` | Enter command mode |
+| `?` | Explain the field under the cursor; any key closes |
 | Ctrl+N | New pattern |
 | Ctrl+D | Clone current pattern |
 | Insert | Insert row at cursor |

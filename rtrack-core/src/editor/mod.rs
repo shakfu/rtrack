@@ -58,6 +58,19 @@ impl SubColumn {
         }
     }
 
+    /// What the field holds and how it plays, for the help panel. An effect
+    /// column holding a command is described by [`FxCmd::help`] instead.
+    ///
+    /// [`FxCmd::help`]: crate::tracker::FxCmd::help
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Note => "The pitch to play, as C-4 or F#5. === is a note-off: it ends the sounding note. In Insert mode the piano keys enter notes: z is C, s is C#, q is C an octave up; = enters a note-off.",
+            Self::Instrument => "The instrument that plays the row's note, 00-FF: a built-in synth patch, a SoundFont preset, a sample or a MIDI voice. The instrument list shows what each number is.",
+            Self::Volume => "The note's velocity, 00-7F. On a row without a note, it sets the volume of the sounding note. A note without a volume plays at the last volume written in its track, or 64 (100 decimal) if none was.",
+            Self::Effect | Self::Effect2 => "A three-character command and a two-digit hex parameter, as VSL0F. In Insert mode, type the command's key digit and then two hex digits, or press = and type it by name. Both effect columns play.",
+        }
+    }
+
     /// The effect column this field edits, if it is one.
     pub fn fx_slot(self) -> Option<usize> {
         match self {
@@ -117,15 +130,82 @@ impl SubColumn {
 }
 
 /// What the status bar says about the field under the cursor: the track,
-/// counted from 1, and the field's name. On an effect column holding a
-/// command, also what that command does.
+/// counted from 1, the field's name, and what its value means.
 ///
-/// `1 Note`, `2 Effect 1: PVB vibrato: speed x, depth y`.
-pub fn field_hint(channel: usize, sub: SubColumn, cell: &crate::tracker::Cell) -> String {
+/// `1 Note`, `1 Note: C-4, MIDI 60`,
+/// `2 Effect 1: VSL0F volume down 15 per tick, 75 per row`.
+/// `speed` is ticks per row; `instruments` names the instrument column.
+pub fn field_hint(
+    channel: usize,
+    sub: SubColumn,
+    cell: &crate::tracker::Cell,
+    speed: u8,
+    instruments: &[crate::types::Instrument],
+) -> String {
+    use crate::tracker::Note;
     let base = format!("{} {}", channel + 1, sub.label());
-    match sub.fx_slot().and_then(|slot| cell.fx[slot]) {
-        Some(fx) => format!("{base}: {} {}", fx.cmd.name(), fx.cmd.summary()),
+    let detail = match sub {
+        SubColumn::Note => cell.note.map(|note| match note {
+            Note::Off => "note off".to_string(),
+            Note::On { .. } => match note.to_midi_note() {
+                Some(midi) => format!("{}, MIDI {midi}", note.display()),
+                None => format!("{}, above MIDI range", note.display()),
+            },
+        }),
+        SubColumn::Instrument => cell.instrument.map(|i| {
+            match instruments.get(i as usize).map(|inst| inst.name.as_str()) {
+                Some(name) if !name.is_empty() => format!("{i:02X} {name}"),
+                _ => format!("{i:02X}"),
+            }
+        }),
+        SubColumn::Volume => cell.volume.map(|v| {
+            format!(
+                "{v:02X}, velocity {v} of {}",
+                crate::constants::MIDI_MAX_VALUE
+            )
+        }),
+        SubColumn::Effect | SubColumn::Effect2 => sub
+            .fx_slot()
+            .and_then(|slot| cell.fx[slot])
+            .map(|fx| format!("{fx} {}", fx.describe(speed))),
+    };
+    match detail {
+        Some(detail) => format!("{base}: {detail}"),
         None => base,
+    }
+}
+
+/// Help on the field under the cursor, for a help panel or popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldHelp {
+    /// The status bar's line: the field and what its value means.
+    pub hint: String,
+    /// On an effect, its form and one-line meaning: `VSLxy volume slide: up x, down y per tick`.
+    pub syntax: Option<String>,
+    /// What the field, or the command in it, does.
+    pub body: &'static str,
+}
+
+/// [`FieldHelp`] for the field under the cursor. Takes what [`field_hint`] takes.
+pub fn field_help(
+    channel: usize,
+    sub: SubColumn,
+    cell: &crate::tracker::Cell,
+    speed: u8,
+    instruments: &[crate::types::Instrument],
+) -> FieldHelp {
+    let hint = field_hint(channel, sub, cell, speed, instruments);
+    match sub.fx_slot().and_then(|slot| cell.fx[slot]) {
+        Some(fx) => FieldHelp {
+            hint,
+            syntax: Some(format!("{} {}", fx.cmd.template(), fx.cmd.summary())),
+            body: fx.cmd.help(),
+        },
+        None => FieldHelp {
+            hint,
+            syntax: None,
+            body: sub.help(),
+        },
     }
 }
 
@@ -712,18 +792,88 @@ mod tests {
 
     #[test]
     fn the_field_hint_names_the_track_and_field() {
-        use crate::tracker::{Cell, Fx, FxCmd};
+        use crate::tracker::{Cell, Fx, FxCmd, Note, NoteValue};
+        use crate::types::Instrument;
+        let mut instruments = vec![Instrument::for_slot(0), Instrument::for_slot(1)];
+        instruments[1].name = "organ".into();
+        let hint = |ch, sub, cell: &Cell| field_hint(ch, sub, cell, 6, &instruments);
+
         let empty = Cell::default();
-        assert_eq!(field_hint(0, SubColumn::Note, &empty), "1 Note");
-        assert_eq!(field_hint(2, SubColumn::Volume, &empty), "3 Volume");
-        let vib = Cell {
-            fx: [Some(Fx::new(FxCmd::Vibrato, 0x44)), None],
+        assert_eq!(hint(0, SubColumn::Note, &empty), "1 Note");
+        assert_eq!(hint(2, SubColumn::Volume, &empty), "3 Volume");
+        assert_eq!(hint(0, SubColumn::Effect2, &empty), "1 Effect 2");
+
+        let cell = Cell {
+            note: Some(Note::On {
+                value: NoteValue::C,
+                octave: 5,
+            }),
+            instrument: Some(1),
+            volume: Some(0x40),
+            fx: [
+                Some(Fx::new(FxCmd::VolSlide, 0x0F)),
+                Some(Fx::new(FxCmd::Vibrato, 0x44)),
+            ],
+        };
+        assert_eq!(hint(0, SubColumn::Note, &cell), "1 Note: C-5, MIDI 60");
+        assert_eq!(
+            hint(0, SubColumn::Instrument, &cell),
+            "1 Instrument: 01 organ"
+        );
+        assert_eq!(
+            hint(0, SubColumn::Volume, &cell),
+            "1 Volume: 40, velocity 64 of 127"
+        );
+        assert_eq!(
+            hint(1, SubColumn::Effect, &cell),
+            "2 Effect 1: VSL0F volume down 15 per tick, 75 per row"
+        );
+        assert_eq!(
+            hint(1, SubColumn::Effect2, &cell),
+            "2 Effect 2: PVB44 vibrato: depth 0.25 semitone, one cycle per 16 ticks"
+        );
+
+        // An unnamed or missing instrument shows its number alone.
+        let unnamed = Cell {
+            instrument: Some(0),
             ..Cell::default()
         };
+        assert_eq!(hint(0, SubColumn::Instrument, &unnamed), "1 Instrument: 00");
+        let missing = Cell {
+            instrument: Some(9),
+            ..Cell::default()
+        };
+        assert_eq!(hint(0, SubColumn::Instrument, &missing), "1 Instrument: 09");
+
+        let off = Cell {
+            note: Some(Note::Off),
+            ..Cell::default()
+        };
+        assert_eq!(hint(0, SubColumn::Note, &off), "1 Note: note off");
+    }
+
+    #[test]
+    fn field_help_describes_the_command_or_the_field() {
+        use crate::tracker::{Cell, Fx, FxCmd};
+        let cell = Cell {
+            fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+            ..Cell::default()
+        };
+        let help = field_help(0, SubColumn::Effect, &cell, 6, &[]);
         assert_eq!(
-            field_hint(1, SubColumn::Effect, &vib),
-            "2 Effect 1: PVB vibrato: speed x, depth y"
+            help.hint,
+            "1 Effect 1: VSL0F volume down 15 per tick, 75 per row"
         );
+        assert_eq!(
+            help.syntax.as_deref(),
+            Some("VSLxy volume slide: up x, down y per tick")
+        );
+        assert_eq!(help.body, FxCmd::VolSlide.help());
+
+        // An empty effect column explains how to enter one.
+        let help = field_help(0, SubColumn::Effect2, &cell, 6, &[]);
+        assert_eq!(help.syntax, None);
+        assert_eq!(help.body, SubColumn::Effect2.help());
     }
     use crate::tracker::{Note, NoteValue};
 

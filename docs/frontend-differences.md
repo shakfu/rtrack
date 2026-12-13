@@ -28,3 +28,5 @@ Recommendations are the reviewer's, not decisions.
 | 10 | Visualization | Bottom panel: level meters with a spectrum, or the sample waveform | Spectrum with level meters; waveform with draggable trim, slice and loop edges | Pending | Recommend approve: the GUI can draw finer detail and take mouse input |
 | 11 | Sample edges | Arrow keys on the trim and loop fields | Drag the edges on the waveform | Pending | Recommend approve: both apply the same rule (`SampleBank::move_boundary`) |
 | 12 | Track pan | No field; `PAN` in the pattern | Slider in the track config | Pending | Recommend fix: add Pan and Volume to the TUI track config |
+| 13 | Field help | `?` in Normal mode opens a popup; any key closes it | View > Field help panel docks it on the right and follows the cursor | Pending | Recommend approve: same text from `editor::field_help`; access differs by request |
+| 14 | Song name | Song title in the header line | File name (else song title) in the window title bar, with `[*]` for unsaved changes | Pending | Recommend approve: a terminal has no window title the TUI controls reliably |

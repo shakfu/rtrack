@@ -415,11 +415,20 @@ impl TrackerCore {
     }
 
     /// Counts of audio commands dropped or applied ahead of their frame, and
-    /// of callbacks too large for the render buffers. `None` when there is no
-    /// audio engine. All three are silent under load by necessity, so this is
-    /// the only way to tell a scheduling problem from a timing illusion.
+    /// of callbacks too large for the render buffers, since playback last
+    /// started. `None` when there is no audio engine. All three are silent
+    /// under load by necessity, so this is the only way to tell a scheduling
+    /// problem from a timing illusion.
     pub fn audio_stats(&self) -> Option<crate::audio::AudioStats> {
         self.audio.as_ref().map(|a| a.stats())
+    }
+
+    /// Start [`Self::audio_stats`] from zero: counts from an earlier run say
+    /// nothing about this one.
+    fn reset_audio_stats(&self) {
+        if let Some(ref audio) = self.audio {
+            audio.reset_stats();
+        }
     }
 
     /// Returns true if per-channel audio effects are enabled.
@@ -604,6 +613,7 @@ impl TrackerCore {
 
     /// Start playback from the given order and row position.
     pub fn play(&mut self, start_order: usize, start_row: usize) {
+        self.reset_audio_stats();
         self.playing = true;
         self.engine.reset(&self.song, start_order, start_row);
         self.reset_channel_timbre();
@@ -1029,6 +1039,7 @@ impl TrackerCore {
         if self.clock_mode != ClockMode::ExternalMidi {
             return;
         }
+        self.reset_audio_stats();
         self.playing = true;
         self.engine.reset(&self.song, 0, 0);
         self.reset_channel_timbre();
@@ -1497,8 +1508,9 @@ impl TrackerCore {
         let (port, out) = self.midi_out(track);
         let _ = self.midi.send_cc_to(port, out, controller, value);
         let sf2_ch = self.midi_channel_for(track as usize);
+        let at = self.scheduled_frame;
         if let Some(ref mut audio) = self.audio {
-            audio.send_cc(sf2_ch, controller, value);
+            audio.send_cc(at, sf2_ch, controller, value);
         }
     }
 
@@ -1508,8 +1520,9 @@ impl TrackerCore {
         let (port, out) = self.midi_out(track);
         let _ = self.midi.program_change_to(port, out, program);
         let sf2_ch = self.midi_channel_for(track as usize);
+        let at = self.scheduled_frame;
         if let Some(ref mut audio) = self.audio {
-            audio.program_change(track, sf2_ch, program);
+            audio.program_change(at, track, sf2_ch, program);
         }
     }
 
@@ -1520,8 +1533,9 @@ impl TrackerCore {
         let (port, out) = self.midi_out(track);
         let _ = self.midi.pitch_bend_to(port, out, value);
         let sf2_ch = self.midi_channel_for(track as usize);
+        let at = self.scheduled_frame;
         if let Some(ref mut audio) = self.audio {
-            audio.pitch_bend(sf2_ch, value);
+            audio.pitch_bend(at, sf2_ch, value);
         }
     }
 
@@ -2822,6 +2836,64 @@ mod tests {
         let spt = 1.0 / 48.0;
         assert_eq!(TrackerCore::frames_per_tick(spt, 48_000.0), 1000);
         assert_eq!(TrackerCore::frames_per_tick(spt, 44_100.0), 919); // 918.75 rounded
+    }
+
+    /// A SoundFont CC, program change or bend sent during a tick lands on
+    /// that tick's frame, as its notes do, rather than up to the lookahead
+    /// early. Sent live, it applies now (frame 0).
+    #[test]
+    fn soundfont_messages_are_scheduled_with_the_tick() {
+        use crate::audio::{AudioCommand, AudioEngine};
+        let mut core = TrackerCoreBuilder::new().headless().build();
+        let (engine, mut queue) = AudioEngine::detached(48_000.0);
+        core.audio = Some(engine);
+        let mut sent = |core: &mut TrackerCore| {
+            core.send_cc(0, 7, 100);
+            core.send_program_change(0, 19);
+            core.send_pitch_bend(0, 9000);
+            let mut frames = Vec::new();
+            while let Ok(c) = queue.pop() {
+                assert!(matches!(
+                    c.cmd,
+                    AudioCommand::SendCC { .. }
+                        | AudioCommand::ProgramChange { .. }
+                        | AudioCommand::PitchBend { .. }
+                ));
+                frames.push(c.frame);
+            }
+            frames
+        };
+
+        core.scheduled_frame = Some(4_800);
+        assert_eq!(sent(&mut core), [4_800; 3]);
+        core.scheduled_frame = None;
+        assert_eq!(sent(&mut core), [0; 3]);
+    }
+
+    /// Starting playback zeroes the audio counters, so the indicator speaks
+    /// for the current run, not for every run since the stream opened.
+    #[test]
+    fn play_starts_the_audio_counters_from_zero() {
+        use crate::audio::AudioEngine;
+        let mut core = TrackerCoreBuilder::new().headless().build();
+        let (engine, mut queue) = AudioEngine::detached(48_000.0);
+        core.audio = Some(engine);
+        // Fill the queue past capacity, as a stalled audio thread would.
+        for _ in 0..300 {
+            core.send_cc(0, 7, 100);
+        }
+        assert!(core.audio_stats().unwrap().commands_dropped > 0);
+
+        // The audio thread catches up; the next run starts clean.
+        while queue.pop().is_ok() {}
+        core.play(0, 0);
+        assert!(core.audio_stats().unwrap().all_clear());
+
+        // A run that drops commands still reports them.
+        for _ in 0..300 {
+            core.send_cc(0, 7, 100);
+        }
+        assert!(core.audio_stats().unwrap().commands_dropped > 0);
     }
 
     #[test]

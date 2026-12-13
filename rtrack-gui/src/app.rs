@@ -64,6 +64,8 @@ pub struct RtrackApp {
 
     /// Show the second effect column even where the pattern does not use it.
     pub show_second_fx: bool,
+    /// Show help on the field under the cursor in a right-hand panel.
+    pub show_field_help: bool,
     /// Whether the phrase window is open.
     pub show_phrases: bool,
     /// The groove text being typed in song settings, until it is applied.
@@ -96,6 +98,8 @@ pub struct RtrackApp {
     /// The sample bank before the boundary drag in progress, and whether the
     /// drag has moved anything yet. The gesture is one undo step.
     pub boundary_drag: Option<(rtrack_core::core::SampleSnapshot, bool)>,
+    /// The window title last sent to the viewport, so it is sent on change only.
+    pub window_title: String,
 }
 
 impl RtrackApp {
@@ -136,6 +140,7 @@ impl RtrackApp {
             slice_count: 8,
             slice_sensitivity: 0.5,
             show_second_fx: false,
+            show_field_help: false,
             show_phrases: false,
             groove_edit: None,
             show_tables: false,
@@ -151,6 +156,7 @@ impl RtrackApp {
             vis: VisualizationState::new(),
             show_visualization: true,
             boundary_drag: None,
+            window_title: String::new(),
         }
     }
 
@@ -206,16 +212,55 @@ impl RtrackApp {
         if !self.field_hints || self.show_instrument_list || self.show_pattern_matrix {
             return None;
         }
-        let pattern = *self.core.song.order.get(self.edit_order)?;
+        Some(self.field_help().hint)
+    }
+
+    /// The window title: the song's file name, else its title, else
+    /// "untitled"; `[*]` while it has unsaved changes.
+    pub(crate) fn document_title(&self) -> String {
+        let file = self
+            .core
+            .file_path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned());
+        let name = match file {
+            Some(name) => name,
+            None if !self.core.song.title.is_empty() => self.core.song.title.clone(),
+            None => "untitled".to_string(),
+        };
+        let dirty = if self.core.dirty { " [*]" } else { "" };
+        format!("rtrack: {name}{dirty}")
+    }
+
+    /// Help on the field under the cursor, for the help panel.
+    pub(crate) fn field_help(&self) -> rtrack_core::editor::FieldHelp {
         let cell = self
             .core
             .song
-            .cell_at(pattern, self.cursor_row, self.cursor_channel);
-        Some(rtrack_core::editor::field_hint(
+            .cell_at(self.sheet(), self.cursor_row, self.cursor_channel);
+        rtrack_core::editor::field_help(
             self.cursor_channel,
             self.cursor_sub,
             cell,
-        ))
+            self.core.song.speed,
+            &self.core.instruments,
+        )
+    }
+
+    /// The right-hand panel showing [`Self::field_help`].
+    fn draw_field_help(&self, ui: &mut egui::Ui) {
+        let help = self.field_help();
+        egui::Panel::right("field_help")
+            .default_size(260.0)
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new(&help.hint).strong());
+                if let Some(syntax) = &help.syntax {
+                    ui.label(egui::RichText::new(syntax).monospace());
+                }
+                ui.add_space(6.0);
+                ui.label(help.body);
+            });
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -402,6 +447,25 @@ fn idle_repaint_delay(midi_connected: bool, link_enabled: bool, dirty: bool) -> 
 impl eframe::App for RtrackApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
+        // A key or click dismisses the last message, as in the TUI. Done
+        // before input is handled, so a message that input sets is kept.
+        let pressed = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::PointerButton { pressed: true, .. }
+                )
+            })
+        });
+        if pressed {
+            self.status_message = None;
+        }
+        let title = self.document_title();
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
         // Tick playback
         self.core.sync_link();
         if self.core.is_playing() {
@@ -485,21 +549,23 @@ impl eframe::App for RtrackApp {
 
         // Status bar
         egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(ref msg) = self.status_message {
-                    ui.label(msg.as_str());
-                } else {
-                    let hint = match self.mode {
-                        Mode::Normal => "i:Insert  Space:Play  Arrows:Move  Tab:Channel  +/-:Octave  Ins:AddRow  BS:DelRow  Shift+Up/Dn:Transpose",
-                        Mode::Insert => "Esc:Normal  Piano:z-m/q-u  =:NoteOff  Del:Clear  Shift+Up/Dn:Transpose",
-                    };
-                    ui.label(egui::RichText::new(hint).color(egui::Color32::from_rgb(120, 120, 140)));
-                }
+            // The field hint is laid out first, at the right, so a long
+            // message is truncated before it rather than drawn over it.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(hint) = self.field_hint() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(hint);
-                    });
+                    ui.label(hint);
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let text = match self.status_message {
+                        Some(ref msg) => egui::RichText::new(msg.as_str()),
+                        None => egui::RichText::new(match self.mode {
+                            Mode::Normal => "i:Insert  Space:Play  Arrows:Move  Tab:Channel  +/-:Octave  Ins:AddRow  BS:DelRow  Shift+Up/Dn:Transpose",
+                            Mode::Insert => "Esc:Normal  Piano:z-m/q-u  =:NoteOff  Del:Clear  Shift+Up/Dn:Transpose",
+                        })
+                        .color(egui::Color32::from_rgb(120, 120, 140)),
+                    };
+                    ui.add(egui::Label::new(text).truncate());
+                });
             });
         });
 
@@ -570,6 +636,9 @@ impl eframe::App for RtrackApp {
         } else {
             // Order list & channels sidebar
             self.draw_sidebar(ui);
+            if self.show_field_help {
+                self.draw_field_help(ui);
+            }
 
             // Pattern grid
             egui::CentralPanel::default().show(ui, |ui| {
@@ -920,6 +989,44 @@ mod tests {
 }
 
 #[cfg(test)]
+mod field_hint_tests {
+    use super::*;
+
+    #[test]
+    fn the_field_hint_reads_the_cell_the_cursor_is_on() {
+        use rtrack_core::tracker::{Cell, Fx, FxCmd, Sheet};
+        let fx = |cmd, param| Cell {
+            fx: [Some(Fx::new(cmd, param)), None],
+            ..Cell::default()
+        };
+        let mut app = RtrackApp::headless(4, 16);
+        app.cursor_sub = crate::state::SubColumn::Effect;
+
+        // Order position 0 plays pattern 1: the hint is pattern 1's cell, not
+        // the cell at order position 1.
+        let second = app.core.song.patterns[0].clone();
+        app.core.song.patterns.push(second);
+        app.core.song.order = vec![1, 0];
+        app.core
+            .song
+            .set_cell(Sheet::Order(0), 0, 0, fx(FxCmd::VolSlide, 0x0F));
+        app.core
+            .song
+            .set_cell(Sheet::Order(1), 0, 0, fx(FxCmd::Pan, 0x80));
+        app.edit_order = 0;
+        let hint = app.field_hint().unwrap();
+        assert!(hint.contains("VSL0F"), "{hint}");
+
+        // In the phrase view, the phrase's cell.
+        let phrase = app.core.song.add_phrase(4);
+        app.core.song.phrases[phrase].rows[0] = fx(FxCmd::Tempo, 0x78);
+        app.open_phrase_view(Some(phrase));
+        let hint = app.field_hint().unwrap();
+        assert!(hint.contains("TPO78 tempo 120 BPM"), "{hint}");
+    }
+}
+
+#[cfg(test)]
 mod frame_tests {
     use super::*;
     use eframe::App as _;
@@ -986,6 +1093,90 @@ mod frame_tests {
             .count()
     }
 
+    /// Text drawn in the frame, with the rectangle each piece occupies.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Rect)> {
+        shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => {
+                    Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A message wider than the window is truncated before the field hint,
+    /// which stays whole and inside the window.
+    #[test]
+    fn a_long_status_message_does_not_hide_the_field_hint() {
+        use rtrack_core::tracker::{Cell, Fx, FxCmd};
+        let mut app = RtrackApp::headless(4, 16);
+        app.core.song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+                ..Cell::default()
+            },
+        );
+        app.cursor_sub = crate::state::SubColumn::Effect;
+        app.status_message = Some("x".repeat(400));
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, vec![]);
+        let texts = texts(&frame_shapes(&mut app, &ctx, vec![]));
+
+        let hint = app.field_hint().unwrap();
+        assert!(hint.contains("VSL0F volume down 15 per tick"), "{hint}");
+        let (_, hint_rect) = texts.iter().find(|(t, _)| *t == hint).expect("hint drawn");
+        assert!(hint_rect.max.x <= 1200.0, "{hint_rect:?}");
+        let (_, msg_rect) = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("xxx"))
+            .expect("message drawn");
+        assert!(
+            msg_rect.max.x <= hint_rect.min.x,
+            "{msg_rect:?} overlaps {hint_rect:?}"
+        );
+    }
+
+    /// The field help panel shows the hint, syntax and explanation of the
+    /// effect under the cursor, and is absent until switched on.
+    #[test]
+    fn the_field_help_panel_explains_the_effect_under_the_cursor() {
+        use rtrack_core::tracker::{Cell, Fx, FxCmd};
+        let mut app = RtrackApp::headless(4, 16);
+        app.core.song.set_cell(
+            0,
+            0,
+            0,
+            Cell {
+                fx: [Some(Fx::new(FxCmd::VolSlide, 0x0F)), None],
+                ..Cell::default()
+            },
+        );
+        app.cursor_sub = crate::state::SubColumn::Effect;
+        let ctx = egui::Context::default();
+        let drawn = |app: &mut RtrackApp| {
+            frame(app, &ctx, vec![]);
+            texts(&frame_shapes(app, &ctx, vec![]))
+                .into_iter()
+                .map(|(t, _)| t)
+                .collect::<Vec<_>>()
+        };
+
+        let body = FxCmd::VolSlide.help();
+        assert!(!drawn(&mut app).iter().any(|t| t == body));
+
+        app.show_field_help = true;
+        let texts = drawn(&mut app);
+        assert!(texts.iter().any(|t| t == body), "{texts:?}");
+        assert!(texts
+            .iter()
+            .any(|t| t == "VSLxy volume slide: up x, down y per tick"));
+    }
+
     /// polymeter.rtrk links Ch1 aligned and Ch2 and Ch3 running, so both
     /// colours of box are drawn, and none once switched off.
     #[test]
@@ -1018,6 +1209,74 @@ mod frame_tests {
             repeat: false,
             modifiers: egui::Modifiers::NONE,
         }
+    }
+
+    /// The window title names the file, else the song title, else
+    /// "untitled", and marks unsaved changes; the frame keeps it current.
+    #[test]
+    fn the_window_title_names_the_document() {
+        let mut app = RtrackApp::headless(4, 16);
+        app.core.dirty = false;
+        assert_eq!(
+            app.document_title(),
+            "rtrack: Untitled",
+            "a new song's title"
+        );
+        app.core.song.title.clear();
+        assert_eq!(app.document_title(), "rtrack: untitled");
+        app.core.song.title = "t".into();
+        assert_eq!(app.document_title(), "rtrack: t");
+        app.core.file_path = Some("/songs/J.rtrk".into());
+        app.core.dirty = true;
+        assert_eq!(app.document_title(), "rtrack: J.rtrk [*]");
+
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.window_title, "rtrack: J.rtrk [*]");
+    }
+
+    /// A key or click clears the status message; a frame with no input
+    /// leaves it; a key that sets a message shows the new one.
+    #[test]
+    fn a_key_or_click_dismisses_the_status_message() {
+        let mut app = RtrackApp::headless(4, 16);
+        let ctx = egui::Context::default();
+        app.status_message = Some("Loaded".into());
+        frame(&mut app, &ctx, vec![]);
+        assert_eq!(app.status_message.as_deref(), Some("Loaded"));
+
+        frame(&mut app, &ctx, vec![key(egui::Key::ArrowDown)]);
+        assert_eq!(app.status_message, None);
+
+        app.status_message = Some("Loaded".into());
+        let click = egui::Event::PointerButton {
+            pos: egui::pos2(600.0, 400.0),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![click]);
+        assert_eq!(app.status_message, None);
+
+        // Ctrl+C. Held modifiers come from `ModifiersChanged`, which a
+        // backend sends when Ctrl goes down.
+        app.status_message = Some("Loaded".into());
+        let ctrl = egui::Modifiers::CTRL;
+        frame(
+            &mut app,
+            &ctx,
+            vec![
+                egui::Event::ModifiersChanged(ctrl),
+                egui::Event::Key {
+                    key: egui::Key::C,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: ctrl,
+                },
+            ],
+        );
+        assert_eq!(app.status_message.as_deref(), Some("Copied"));
     }
 
     /// F5, then a note in Insert mode, through the whole frame as eframe

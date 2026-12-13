@@ -130,7 +130,7 @@ pub enum AddedVoice {
 }
 
 /// Commands sent from the UI thread to the audio thread via lock-free ring buffer.
-enum AudioCommand {
+pub(crate) enum AudioCommand {
     NoteOn {
         channel: u8,
         note: u8,
@@ -271,9 +271,9 @@ enum Reclaimed {
 /// sequencer runs slightly ahead of the audio clock and stamps each event
 /// with its exact target frame, so a late or jittery UI frame still produces
 /// audio at the right instant, as long as it is not later than the lookahead.
-struct TimedCommand {
-    frame: u64,
-    cmd: AudioCommand,
+pub(crate) struct TimedCommand {
+    pub(crate) frame: u64,
+    pub(crate) cmd: AudioCommand,
 }
 
 /// Everything the audio thread owns. Bundled into one struct so the callback
@@ -533,7 +533,8 @@ struct Counters {
 }
 
 /// A reading of the audio path's silent-event counters, taken by
-/// [`AudioEngine::stats`]. All counts are cumulative since the stream started.
+/// [`AudioEngine::stats`]. Counts run from the last
+/// [`AudioEngine::reset_stats`], or from the stream's start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AudioStats {
     /// Commands the UI thread could not queue because the ring buffer was
@@ -572,7 +573,9 @@ pub struct AudioEngine {
     sound_font: Option<Arc<SoundFont>>,
     effects_enabled: Arc<AtomicBool>,
     sample_rate: f64,
-    _stream: Stream,
+    /// Kept only so the stream lives as long as the engine. `None` in
+    /// [`Self::detached`], which has no device.
+    _stream: Option<Stream>,
 
     // Visualization data (read by UI thread)
     peak_l: Arc<AtomicU32>,
@@ -804,7 +807,7 @@ impl AudioEngine {
             sound_font,
             effects_enabled,
             sample_rate: sr_f64,
-            _stream: stream,
+            _stream: Some(stream),
             peak_l,
             peak_r,
             vis_consumer,
@@ -815,6 +818,33 @@ impl AudioEngine {
             counters,
             stream_error,
         })
+    }
+
+    /// An engine with no device, and the queue its commands arrive on, so a
+    /// test can check what is sent and at which frame.
+    #[cfg(test)]
+    pub(crate) fn detached(sample_rate: f64) -> (Self, Consumer<TimedCommand>) {
+        let (producer, consumer) = RingBuffer::new(COMMAND_QUEUE_CAPACITY);
+        let (_, vis_consumer) = RingBuffer::new(VIS_BUFFER_CAPACITY);
+        let (_, reclaim) = RingBuffer::new(RECLAIM_QUEUE_CAPACITY);
+        let engine = Self {
+            producer,
+            has_sf2: false,
+            sound_font: None,
+            effects_enabled: Arc::new(AtomicBool::new(true)),
+            sample_rate,
+            _stream: None,
+            peak_l: Arc::new(AtomicU32::new(0)),
+            peak_r: Arc::new(AtomicU32::new(0)),
+            vis_consumer,
+            voice_snapshots: Arc::new(Mutex::new(Vec::new())),
+            frame_clock: Arc::new(AtomicU64::new(0)),
+            reclaim,
+            device_description: String::new(),
+            counters: Arc::new(Counters::default()),
+            stream_error: Arc::new(Mutex::new(None)),
+        };
+        (engine, consumer)
     }
 
     /// A one-line description of the output device this engine opened.
@@ -867,6 +897,18 @@ impl AudioEngine {
             commands_applied_early: self.counters.commands_applied_early.load(Ordering::Relaxed),
             oversized_callbacks: self.counters.oversized_callbacks.load(Ordering::Relaxed),
         }
+    }
+
+    /// Zero the counters [`Self::stats`] reads. An increment racing this
+    /// lands before the reset or after it, so none is half-counted.
+    pub fn reset_stats(&self) {
+        self.counters.commands_dropped.store(0, Ordering::Relaxed);
+        self.counters
+            .commands_applied_early
+            .store(0, Ordering::Relaxed);
+        self.counters
+            .oversized_callbacks
+            .store(0, Ordering::Relaxed);
     }
 
     /// Frames the output device has consumed so far. Returns 0 before the
@@ -1033,24 +1075,42 @@ impl AudioEngine {
         self.send(AudioCommand::NoteOffAll);
     }
 
-    pub fn send_cc(&mut self, channel: u8, controller: u8, value: u8) {
-        self.send(AudioCommand::SendCC {
-            channel,
-            controller,
-            value,
-        });
+    /// Send a CC to the SoundFont on `channel`, at `frame` or now.
+    pub fn send_cc(&mut self, frame: Option<u64>, channel: u8, controller: u8, value: u8) {
+        self.send_maybe_at(
+            frame,
+            AudioCommand::SendCC {
+                channel,
+                controller,
+                value,
+            },
+        );
     }
 
-    pub fn program_change(&mut self, voice: u8, sf2: u8, program: u8) {
-        self.send(AudioCommand::ProgramChange {
-            voice,
-            sf2,
-            program,
-        });
+    /// Change the built-in `voice`'s and SoundFont channel `sf2`'s program,
+    /// at `frame` or now.
+    pub fn program_change(&mut self, frame: Option<u64>, voice: u8, sf2: u8, program: u8) {
+        self.send_maybe_at(
+            frame,
+            AudioCommand::ProgramChange {
+                voice,
+                sf2,
+                program,
+            },
+        );
     }
 
-    pub fn pitch_bend(&mut self, channel: u8, value: u16) {
-        self.send(AudioCommand::PitchBend { channel, value });
+    /// Bend the SoundFont's `channel`, at `frame` or now.
+    pub fn pitch_bend(&mut self, frame: Option<u64>, channel: u8, value: u16) {
+        self.send_maybe_at(frame, AudioCommand::PitchBend { channel, value });
+    }
+
+    /// [`Self::send_at`] for a scheduled command, [`Self::send`] for a live one.
+    fn send_maybe_at(&mut self, frame: Option<u64>, cmd: AudioCommand) {
+        match frame {
+            Some(frame) => self.send_at(frame, cmd),
+            None => self.send(cmd),
+        }
     }
 
     /// Bend the built-in synth's and samples' voices on `channel`, at

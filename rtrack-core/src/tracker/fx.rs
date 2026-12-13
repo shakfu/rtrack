@@ -80,7 +80,7 @@ const NAMES: [(FxCmd, &str); 24] = [
 ];
 
 impl FxCmd {
-    /// What the command does, for the status bar.
+    /// What the command does, in a line: the help panel's syntax line.
     pub fn summary(self) -> &'static str {
         match self {
             Self::Arp => "arpeggio: note, +x, +y steps",
@@ -108,6 +108,50 @@ impl FxCmd {
             Self::Pan => "pan: 00 left, 80 centre, FF right",
             Self::Detune => "detune (xx-80)/128 semitone: 80 is none",
             Self::Cc(_) => "send MIDI CC value xx",
+        }
+    }
+
+    /// What the command does, at more length than [`Self::summary`], for
+    /// the help panel. Kept in step with the README's effect reference.
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::Arp => "Cycles the note through three pitches, one per tick: the note, +x steps, +y steps. Steps are semitones, or scale degrees with a scale and Steps on. ARP00 does nothing. Runs on its row only.",
+            Self::PitchUp => "Bends the pitch up by xx/16 semitone on each tick after the first. 10 is one semitone per tick. Runs on its row only; the bend stays until the next note.",
+            Self::PitchDown => "Bends the pitch down by xx/16 semitone on each tick after the first. 10 is one semitone per tick. Runs on its row only; the bend stays until the next note.",
+            Self::PitchSlide => "Glides from the sounding note toward this row's note at xx/16 semitone per tick. The row's note sets the target and is not retriggered. PSL00 does not continue an earlier slide.",
+            Self::Vibrato => "Swings the pitch up and down. x sets the speed: one cycle takes 64/x ticks. y sets the depth: up to y/16 semitone either way. Each effect column keeps its own phase.",
+            Self::VolSlide => "Changes the track's volume on each tick after the first: up by x, down by y. One row at speed 6 moves it 5 times. The volume stays within 00-7F. The next note resets it to the last volume written.",
+            Self::Delay => "Triggers the row's note xx ticks into the row instead of on its first tick. A delay of the speed or more skips the note.",
+            Self::Chance => "Plays the row's note with probability xx/255. 00 never plays it; FF always does. The draw is the same on every playback, so a render matches the editor.",
+            Self::Random => "Repeats the last continuous effect in this column, its parameter moved by up to xx either way. Continuous effects: ARP, PUP, PDN, PVB, VSL, CUT, RES, DRV, RET and DET. Does nothing if the column has run none.",
+            Self::Offset => "Starts the row's sample note xx/256 into its trimmed span: 00 at the start, 80 halfway. Needs a note on the row. Samples only.",
+            Self::Jump => "After this row, playback continues at order position xx.",
+            Self::Break => "After this row, playback moves to the next order position, at row xx.",
+            Self::Program => "Changes the track's program to xx: a built-in synth patch, a SoundFont preset, or a MIDI program change.",
+            Self::Ticks => "Sets the speed to xx ticks per row, from this row on. Fewer ticks play rows faster, and give slides fewer steps per row. 00 does nothing.",
+            Self::Tempo => "Sets the tempo to xx BPM, from this row on. The value is hex: 78 is 120 BPM. 00 does nothing.",
+            Self::Table => "Runs table xx under the row's note, in place of the instrument's own table. With no note on the row, restarts it on the sounding note.",
+            Self::Cutoff => "Moves the instrument's filter cutoff by (xx-80)/32 octaves: 80 is its own, 00 is 4 octaves down. Lasts until the next CUT or a note of another instrument. Built-in synth and samples only.",
+            Self::Resonance => "Moves the instrument's filter resonance. 80 is its own; 00 and FF move it by the whole range. Lasts until the next RES or a note of another instrument. Built-in synth and samples only.",
+            Self::Drive => "Scales the instrument's drive by 2^((xx-80)/32). 80 is its own. Lasts until the next DRV or a note of another instrument. Built-in synth and samples only.",
+            Self::Chord => "Adds notes x and y steps above the row's note, counted as ARP counts them. 0 adds none. A CHD in the other column adds two more. Needs a note on its row.",
+            Self::Kill => "Ends the note xx ticks after its row starts. The count carries into later rows. A new note or a note-off cancels it.",
+            Self::Retrig => "Replays the note every y ticks for the rest of the row, x*8 velocity steps quieter each time. RET03 is a roll; RET22 a fading one. The drop lasts until the next note. y = 0 does nothing.",
+            Self::Pan => "Pans the track: 00 left, 80 centre, FF right. Lasts until the next PAN. Reaches the built-in synth, samples, a SoundFont and MIDI out as CC 10.",
+            Self::Detune => "Detunes the track by (xx-80)/128 semitones, up to one semitone either way. 80 is none. Lasts until the next DET.",
+            Self::Cc(_) => "Sends MIDI control change nn, written in hex in the command, with value xx. It goes to MIDI out and to the SoundFont on the track's channel. Common controllers: 07 volume, 0A pan, 40 sustain, 4A brightness.",
+        }
+    }
+
+    /// The command with its parameter's letters: `VSLxy`, `JMPxx`, `Cnnxx`.
+    pub fn template(self) -> String {
+        let param = match self {
+            Self::Arp | Self::Vibrato | Self::VolSlide | Self::Chord | Self::Retrig => "xy",
+            _ => "xx",
+        };
+        match self {
+            Self::Cc(_) => format!("Cnn{param}"),
+            cmd => format!("{}{param}", cmd.name()),
         }
     }
 
@@ -142,6 +186,96 @@ impl FxCmd {
 pub struct Fx {
     pub cmd: FxCmd,
     pub param: u8,
+}
+
+impl Fx {
+    /// What this command does with its parameter, for the status bar:
+    /// `VSL0F` at speed 6 is "volume down 15 per tick, 75 per row".
+    ///
+    /// `speed` is ticks per row. Per-tick effects run on ticks 1 to
+    /// `speed - 1`, so their per-row total uses `speed - 1`.
+    pub fn describe(self, speed: u8) -> String {
+        let p = self.param;
+        let (x, y) = (p >> 4, p & 0x0F);
+        let ticks = speed.saturating_sub(1) as f64;
+        // Pitch amounts are in 1/16 semitone.
+        let semis = |v: u8| v as f64 / 16.0;
+        let per_row = |per_tick: f64, unit: &str| {
+            format!(
+                "{per_tick}{unit} per tick, {}{unit} per row",
+                per_tick * ticks
+            )
+        };
+        match self.cmd {
+            FxCmd::Arp if p == 0 => "arpeggio: off".into(),
+            FxCmd::Arp => format!("arpeggio: note, +{x}, +{y} steps, one per tick"),
+            FxCmd::PitchUp => format!("bend up {}", per_row(semis(p), " semitone")),
+            FxCmd::PitchDown => format!("bend down {}", per_row(semis(p), " semitone")),
+            FxCmd::PitchSlide => format!("slide to the row's note, {} semitone per tick", semis(p)),
+            // Speed 0 never moves the phase; depth 0 never bends.
+            FxCmd::Vibrato if x == 0 || y == 0 => "vibrato: off".into(),
+            FxCmd::Vibrato => format!(
+                "vibrato: depth {} semitone, one cycle per {} ticks",
+                semis(y),
+                64.0 / x as f64
+            ),
+            FxCmd::VolSlide => {
+                let delta = x as i16 - y as i16;
+                match delta.signum() {
+                    0 => "volume slide: no change".into(),
+                    1 => format!("volume up {}", per_row(delta as f64, "")),
+                    _ => format!("volume down {}", per_row(-delta as f64, "")),
+                }
+            }
+            FxCmd::Delay => format!("delay the note by {p} ticks"),
+            FxCmd::Chance => format!(
+                "play the note with probability {}%",
+                (p as f64 / 255.0 * 100.0).round()
+            ),
+            FxCmd::Random => {
+                format!("repeat the column's last continuous effect, parameter +/-{p}")
+            }
+            FxCmd::Offset => format!(
+                "start the sample {}% into its span",
+                (p as f64 / 256.0 * 100.0).round()
+            ),
+            FxCmd::Jump => format!("jump to order position {p:02X}"),
+            FxCmd::Break => format!("break to row {p:02X} of the next position"),
+            FxCmd::Program => format!("program change to {p}"),
+            FxCmd::Ticks if p == 0 => "ticks per row: 00 does nothing".into(),
+            FxCmd::Ticks => format!("{p} ticks per row"),
+            FxCmd::Tempo if p == 0 => "tempo: 00 does nothing".into(),
+            FxCmd::Tempo => format!("tempo {p} BPM"),
+            FxCmd::Table => format!("run table {p:02X} with the note"),
+            FxCmd::Cutoff => format!(
+                "cutoff {:+} octave from the instrument's",
+                crate::types::Timbre::cutoff_of(p)
+            ),
+            FxCmd::Resonance => format!(
+                "resonance {:+}% of its range from the instrument's",
+                ((p as f64 - 128.0) / 128.0 * 100.0).round()
+            ),
+            FxCmd::Drive => format!(
+                "drive x{:.2} the instrument's",
+                2f32.powf(crate::types::Timbre::drive_of(p))
+            ),
+            FxCmd::Chord => format!("chord: add notes +{x} and +{y} steps"),
+            FxCmd::Kill => format!("end the note {p} ticks after the row starts"),
+            FxCmd::Retrig if y == 0 => "retrigger: y = 0 does nothing".into(),
+            FxCmd::Retrig => format!("retrigger every {y} ticks, {} quieter each", x as u16 * 8),
+            FxCmd::Pan => match p.cmp(&0x80) {
+                std::cmp::Ordering::Equal => "pan centre".into(),
+                std::cmp::Ordering::Less => {
+                    format!("pan {}% left", ((0x80 - p) as f64 / 128.0 * 100.0).round())
+                }
+                std::cmp::Ordering::Greater => {
+                    format!("pan {}% right", ((p - 0x80) as f64 / 128.0 * 100.0).round())
+                }
+            },
+            FxCmd::Detune => format!("detune {:+} semitone", (p as f64 - 128.0) / 128.0),
+            FxCmd::Cc(controller) => format!("MIDI CC {controller} = {p}"),
+        }
+    }
 }
 
 impl FxCmd {
@@ -236,6 +370,64 @@ impl<'de> Deserialize<'de> for Fx {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn templates_name_the_parameter_letters() {
+        assert_eq!(FxCmd::VolSlide.template(), "VSLxy");
+        assert_eq!(FxCmd::Jump.template(), "JMPxx");
+        assert_eq!(FxCmd::Cc(7).template(), "Cnnxx");
+    }
+
+    #[test]
+    fn describe_decodes_the_parameter() {
+        let d = |cmd, param| Fx::new(cmd, param).describe(6);
+        // Per-tick effects run on ticks 1..speed, so 5 ticks at speed 6.
+        assert_eq!(
+            d(FxCmd::VolSlide, 0x0F),
+            "volume down 15 per tick, 75 per row"
+        );
+        assert_eq!(d(FxCmd::VolSlide, 0x20), "volume up 2 per tick, 10 per row");
+        assert_eq!(d(FxCmd::VolSlide, 0x33), "volume slide: no change");
+        assert_eq!(
+            d(FxCmd::PitchUp, 0x10),
+            "bend up 1 semitone per tick, 5 semitone per row"
+        );
+        assert_eq!(d(FxCmd::Arp, 0x00), "arpeggio: off");
+        assert_eq!(
+            d(FxCmd::Arp, 0x47),
+            "arpeggio: note, +4, +7 steps, one per tick"
+        );
+        assert_eq!(d(FxCmd::Vibrato, 0x08), "vibrato: off");
+        assert_eq!(d(FxCmd::Vibrato, 0x40), "vibrato: off");
+        assert_eq!(d(FxCmd::Chance, 0x80), "play the note with probability 50%");
+        assert_eq!(d(FxCmd::Ticks, 0), "ticks per row: 00 does nothing");
+        assert_eq!(d(FxCmd::Tempo, 0x78), "tempo 120 BPM");
+        assert_eq!(d(FxCmd::Jump, 0x10), "jump to order position 10");
+        assert_eq!(
+            d(FxCmd::Cutoff, 0x90),
+            "cutoff +0.5 octave from the instrument's"
+        );
+        assert_eq!(
+            d(FxCmd::Cutoff, 0x60),
+            "cutoff -1 octave from the instrument's"
+        );
+        assert_eq!(d(FxCmd::Retrig, 0x20), "retrigger: y = 0 does nothing");
+        assert_eq!(
+            d(FxCmd::Retrig, 0x23),
+            "retrigger every 3 ticks, 16 quieter each"
+        );
+        assert_eq!(d(FxCmd::Pan, 0x80), "pan centre");
+        assert_eq!(d(FxCmd::Pan, 0x00), "pan 100% left");
+        assert_eq!(d(FxCmd::Pan, 0xFF), "pan 99% right");
+        assert_eq!(d(FxCmd::Detune, 0xC0), "detune +0.5 semitone");
+        assert_eq!(d(FxCmd::Drive, 0xA0), "drive x2.00 the instrument's");
+        assert_eq!(d(FxCmd::Cc(7), 0x40), "MIDI CC 7 = 64");
+        // Speed 1 has no per-tick ticks at all.
+        assert_eq!(
+            Fx::new(FxCmd::VolSlide, 0x0F).describe(1),
+            "volume down 15 per tick, 0 per row"
+        );
+    }
 
     #[test]
     fn every_name_round_trips_and_none_collides_with_cc() {

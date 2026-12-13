@@ -17,24 +17,9 @@ const MIDI_DIM_COLOR: Color32 = Color32::from_rgb(80, 80, 100);
 
 impl RtrackApp {
     pub fn draw_transport(&mut self, ui: &mut Ui) {
-        // Row 1: Transport -- title, play/stop, record, BPM, speed, time
+        // Row 1: Transport -- play/stop, record, BPM, speed, time
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-
-            // Title
-            let title = if self.core.song.title.is_empty() {
-                "untitled"
-            } else {
-                &self.core.song.title
-            };
-            let dirty = if self.core.dirty { " [*]" } else { "" };
-            ui.label(
-                RichText::new(format!("{}{}", title, dirty))
-                    .strong()
-                    .size(14.0),
-            );
-
-            ui.separator();
 
             // Play/Stop button
             let play_btn = egui::Button::new(
@@ -223,7 +208,8 @@ impl RtrackApp {
                         .color(Color32::from_rgb(220, 100, 100)),
                     )
                     .on_hover_text(format!(
-                        "{} audio commands dropped (never sounded), {} applied early\n\
+                        "Since play started:\n\
+                         {} audio commands dropped (never sounded), {} applied early\n\
                          {} callbacks larger than the render buffers",
                         stats.commands_dropped,
                         stats.commands_applied_early,

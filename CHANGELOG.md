@@ -14,7 +14,9 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 
 - **Export length.** A loop count or seconds, ending on a row boundary. CLI: `--render ... --length 2` or `--length 90s`. TUI: `:wav 2`, `:flac 90s`, `:em 3`. GUI: Export length in the File menu. `render_to_wav`, `render_to_flac`, `export_midi_with_channels` and the `export_*_to_default` methods gain a parameter.
 
-- **The status bar names the field under the cursor,** and on an effect, what it does. `field_hints = false` in `config.toml` turns it off.
+- **Field help explains the field under the cursor:** the command's form, as `VSLxy`, and a paragraph on what it does, or on the note, instrument, volume or empty effect column. TUI: `?` in Normal mode. GUI: View > Field help panel. Both read one text in `rtrack-core` (`editor::field_help`, `FxCmd::help`); a command without help text does not compile.
+
+- **The status bar names the field under the cursor and decodes its value:** `VSL0F` reads "volume down 15 per tick, 75 per row" at the song's speed, an instrument shows its name, a note its MIDI number. A long status message is truncated before the hint instead of hiding it. `field_hints = false` in `config.toml` turns it off. `editor::field_hint` gains the song speed and the instrument table.
 
 - **TUI: `u` undoes in Normal mode.** In Insert mode it stays a note key.
 
@@ -38,6 +40,10 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 
 ### Changed
 
+- **GUI: the window title names the song,** as `rtrack: song.rtrk [*]`: the file name, or the song title before the first save, with `[*]` for unsaved changes. The toolbar no longer shows the title, which was unlabelled there.
+
+- **The audio counters restart when playback starts.** The GUI's red `!N` and the TUI's `:audio` counted from when the stream opened, so a problem hours earlier read as one in the current run. `AudioEngine::reset_stats` zeroes them; reset in the engine rather than kept as a baseline in `TrackerCore`, so a replaced engine cannot start below the baseline and hide its counts.
+
 - **A note without a volume plays at the last volume written in its track,** or 100 if none was. It used to play at whatever `VSL`, `RET` or a table had left, so a note after a fade-out was silent. A song that relied on a slide carrying into later notes plays those notes louder.
 
   The last written volume over the FT2 rule, a reset on every note with an instrument: songs that write a volume once and use no slide play as before.
@@ -45,6 +51,10 @@ Merges `dev`, with 0.3.0 as the base. Where the branches built the same thing, 0
 - **Volume entry stops at `7F`.** The column showed `00`-`FF`, but playback clamps to 127, so `80`-`FF` all sounded as `7F`. Typing a pair above `7F` now gives `7F`. Stored values above it still load and play as `7F`.
 
 ### Fixed
+
+- **GUI: a status message stayed until another replaced it,** so a load report could sit in the status bar for hours. A key press or click now dismisses it, as a key press does in the TUI.
+
+- **SoundFont CCs, program changes and pitch bends sounded early.** They were applied when queued, not at their tick's frame, so up to the 25 ms lookahead ahead of the notes they belong to: each `VSL` step, and the volume reset before a new note, could land while the previous row was still sounding. The built-in synth and samples were already scheduled. `AudioEngine::send_cc`, `program_change` and `pitch_bend` take the frame as a new first parameter; `None` applies now.
 
 - **A volume on a row without a note did nothing.** It was stored for the next note and never sent to the sounding one. It now sets the sounding note's volume, also on a `PSL` row, where it was dropped.
 
@@ -1229,6 +1239,7 @@ Four bugs of one shape, listed worst first. Each was a length that came from out
 - No public API changes; all existing tests continue to pass
 
 ### Fixed
+
 - Fixed audio distortion caused by heavy FDN reverb (`reverb_stereo`) in the real-time audio callback. Replaced with a lightweight stereo delay effect (80ms L / 120ms R, 15% wet mix).
 
 - Fixed notes sustaining indefinitely when entered in the tracker. Added preview note tracking with 250ms auto-expiry so notes are properly released after entry.
@@ -1240,6 +1251,7 @@ Four bugs of one shape, listed worst first. Each was a length that came from out
 - Fixed flaky `test_link_play_stop` test by adding a delay for Link state propagation.
 
 ### Changed
+
 - Added `[profile.dev] opt-level = 1` so the rtrack crate's own audio callback code is optimized in debug builds, preventing buffer underruns.
 
 - Effects chain now uses stereo delay instead of FDN reverb for reliable real-time performance.

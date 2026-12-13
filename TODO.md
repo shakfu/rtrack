@@ -14,19 +14,31 @@ What remains to make rtrack expressive, ranked by musical payoff per unit of wor
 
 1. Per-note expression, each one `FxCmd` plus engine, render and export:
    - [x] `RET` retrigger: rolls and stutters, which tables cannot do
+
    - [x] `PAN` command and a heard track pan (`ChannelConfig.pan` was never applied)
+
    - [x] Sample amplitude envelope (`SampleFx::env`)
+
    - [x] `DET` detune. Microtuning is still G10 option 3
+
    - [x] Reverse and ping-pong sample loops
+
    - [x] `Pan` as a mod slot destination, in place of a pan slide command
+
 2. Sound sources:
    - [ ] Mod slot tracking source: velocity and key to any destination (`docs/dev/g6-modulation.md`). The synth has no velocity-to-filter either
+
    - [ ] A second synth architecture (FM or wavetable). fundsp is already a dependency
+
 3. Performance: G11 option 2, pattern queueing at pattern end, works with one global position. Decide first whether live use is a goal; if not, close G3 and G11
+
 4. Entry speed:
    - [ ] Humanize or randomize a selection (volume, `DEL` timing). `RND` is per cell
+
    - [ ] Live MIDI chord capture: previewed notes now stack (`preview_notes`), but a played chord is still recorded one note per row; see G12 below
+
    - [ ] Keybinding customization step 2 (`docs/dev/keybindings.md`)
+
    - [ ] TUI track config: Volume and Pan fields (`docs/frontend-differences.md` row 12)
 
 Not prioritized: plugin hosting and the piano roll (large, no sound a user cannot approximate), G3 per-track positions unless item 3 decides for live use.

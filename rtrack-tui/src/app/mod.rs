@@ -96,6 +96,8 @@ pub enum Mode {
     Insert,
     MidiPortSelect,
     Help,
+    /// Help on the field under the cursor (`?`).
+    FieldHelp,
     SongSettings,
     InstrumentList,
     SampleEditor,
@@ -851,6 +853,30 @@ impl App {
         }
     }
 
+    /// The status bar's description of the field under the cursor, if hints
+    /// are on and the grid is being edited.
+    pub fn field_hint(&self) -> Option<String> {
+        if !self.field_hints || !matches!(self.mode, Mode::Normal | Mode::Insert) {
+            return None;
+        }
+        Some(self.field_help().hint)
+    }
+
+    /// Help on the field under the cursor, for the `?` popup.
+    pub fn field_help(&self) -> rtrack_core::editor::FieldHelp {
+        let cell = self
+            .core
+            .song
+            .cell_at(self.sheet(), self.cursor_row, self.cursor_channel);
+        rtrack_core::editor::field_help(
+            self.cursor_channel,
+            self.cursor_sub,
+            cell,
+            self.core.song.speed,
+            &self.core.instruments,
+        )
+    }
+
     /// The pattern row playback starts from and the phrase view returns to.
     pub fn pattern_row(&self) -> usize {
         self.phrase_view.map_or(self.cursor_row, |v| v.pattern_row)
@@ -1476,6 +1502,39 @@ pub(crate) mod tests {
 
         app.core.stop();
         assert!(!app.core.playing);
+    }
+
+    #[test]
+    fn the_field_hint_reads_the_cell_the_cursor_is_on() {
+        use rtrack_core::tracker::{Cell, Fx, FxCmd, Sheet};
+        let fx = |cmd, param| Cell {
+            fx: [Some(Fx::new(cmd, param)), None],
+            ..Cell::default()
+        };
+        let mut app = make_app();
+        app.cursor_sub = SubColumn::Effect;
+
+        // Order position 0 plays pattern 1: the hint is pattern 1's cell, not
+        // the cell at order position 1.
+        let second = app.core.song.patterns[0].clone();
+        app.core.song.patterns.push(second);
+        app.core.song.order = vec![1, 0];
+        app.core
+            .song
+            .set_cell(Sheet::Order(0), 0, 0, fx(FxCmd::VolSlide, 0x0F));
+        app.core
+            .song
+            .set_cell(Sheet::Order(1), 0, 0, fx(FxCmd::Pan, 0x80));
+        app.edit_order = 0;
+        let hint = app.field_hint().unwrap();
+        assert!(hint.contains("VSL0F"), "{hint}");
+
+        // In the phrase view, the phrase's cell.
+        let phrase = app.core.song.add_phrase(4);
+        app.core.song.phrases[phrase].rows[0] = fx(FxCmd::Tempo, 0x78);
+        app.open_phrase_view(Some(phrase));
+        let hint = app.field_hint().unwrap();
+        assert!(hint.contains("TPO78 tempo 120 BPM"), "{hint}");
     }
 
     #[test]

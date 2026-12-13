@@ -231,6 +231,10 @@ impl RtrackApp {
                         );
                     ui.checkbox(&mut self.show_second_fx, "Second effect column")
                         .on_hover_text("Shown anyway where the pattern uses it");
+                    ui.checkbox(&mut self.show_field_help, "Field help panel")
+                        .on_hover_text(
+                            "Explain the note, instrument, volume or effect under the cursor",
+                        );
                     if ui.button("Instruments  (F7)").clicked() {
                         self.show_instrument_list = !self.show_instrument_list;
                         ui.close();

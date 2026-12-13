@@ -4,7 +4,7 @@ A music tracker written in Rust with both TUI and GUI frontends. Compose music u
 
 rtrack makes sound out of the box -- no external synth, DAW, or SoundFont required. Connect to external gear via MIDI, sync with Ableton Link, or load your own samples.
 
-### Highlights
+## Highlights
 
 - **Built-in synthesizer** -- 30 patches (saw, square, FM bell, acid, chiptune, etc.) with ADSR, SVF filter, sub-oscillator, FM synthesis, and per-channel effects (distortion, filter, chorus, delay, reverb)
 
@@ -88,6 +88,8 @@ C-4 01 80 PVB44
 Empty fields display as dashes: `--- -- -- ---`
 
 A volume on a row without a note sets the volume of the sounding note. A note without a volume plays at the last volume written in its track, or 100 if none was; `VSL`, `RET` and table volumes last only until the next note. An effect parameter is never remembered: `PSL00` does not continue the previous `PSL`.
+
+The status bar describes the field under the cursor and decodes its value, e.g. `VSL0F volume down 15 per tick, 75 per row`. For a longer explanation, press `?` in the TUI's Normal mode, or turn on View > Field help panel in the GUI.
 
 ## Audio Modes
 
@@ -212,6 +214,7 @@ Effects use a sub-tick engine: each row is divided into `speed` ticks (default 6
 A phrase is a single-track run of 1-256 rows that any track of any pattern can play instead of its own cells. Editing a phrase changes every place it plays.
 
 - **Aligned** phrases restart with each pattern and loop inside it, so a 3-row phrase in a 16-row pattern repeats 5 times and starts once more.
+
 - **Running** phrases keep counting rows across patterns, repeats and jumps. A 3-row and a 4-row phrase then drift against each other and line up every 12 rows, whatever the pattern lengths.
 
 A link can transpose its phrase at playback: by scale degrees when the song has a scale, by semitones otherwise, as Shift+Up/Down moves notes. One riff can then play under several chords. The grid shows the phrase as stored.
@@ -236,8 +239,11 @@ Inserting or deleting a row changes the pattern's own cells, not a linked phrase
 F5 shows a phrase in the grid in place of the pattern: the phrase the cursor's track plays, at the row under the cursor, or phrase 00 for an unlinked track. Every edit works there as in a pattern, and notes preview through the cursor's track. F5 again returns to the pattern.
 
 - Ctrl+Left / Ctrl+Right step through the phrases.
+
 - Ctrl+N adds an empty phrase; Ctrl+D duplicates the one shown.
+
 - Insert and Backspace insert and delete phrase rows; the length stays the same.
+
 - The TUI header shows the phrase number, length and use count. In the GUI, a bar above the grid shows these and edits the name and length.
 
 ### Tables
